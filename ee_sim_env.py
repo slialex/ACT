@@ -41,6 +41,12 @@ def make_ee_sim_env(task_name):
         task = TransferCubeEETask(random=False)
         env = control.Environment(physics, task, time_limit=20, control_timestep=DT,
                                   n_sub_steps=None, flat_observation=False)
+    elif 'sim_pick_place_scripted' in task_name:
+        xml_path = os.path.join(XML_DIR, f'single_viperx_ee_pick_place.xml')
+        physics = mujoco.Physics.from_xml_path(xml_path)
+        task = SingleArmPickPlaceTask(random=False)
+        env = control.Environment(physics, task, time_limit=20, control_timestep=DT,
+                                  n_sub_steps=None, flat_observation=False)
     elif 'sim_insertion' in task_name:
         xml_path = os.path.join(XML_DIR, f'bimanual_viperx_ee_insertion.xml')
         physics = mujoco.Physics.from_xml_path(xml_path)
@@ -264,4 +270,107 @@ class InsertionEETask(BimanualViperXEETask):
             reward = 3
         if pin_touched: # successful insertion
             reward = 4
+        return reward
+
+class SingleArmPickPlaceTask(base.Task):
+    def __init__(self, random=None):
+        super().__init__(random=random)
+        self.max_reward = 3   # 0: fail, 1: grasped, 2: lifted, 3: placed
+
+    def before_step(self, action, physics):
+        """
+        action: [xyz(3), quat(4), gripper(1)] 共 8 维
+        """
+        # set mocap pose
+        np.copyto(physics.data.mocap_pos[0], action[:3])
+        np.copyto(physics.data.mocap_quat[0], action[3:7])
+
+        # set gripper
+        g_ctrl = PUPPET_GRIPPER_POSITION_UNNORMALIZE_FN(action[7])
+        np.copyto(physics.data.ctrl, np.array([g_ctrl, -g_ctrl]))
+
+    def initialize_robots(self, physics):
+        # reset joint position
+        physics.named.data.qpos[:8] = START_ARM_POSE # 只取一只臂的初始姿态
+
+        # reset mocap (需要手动测一次数值，这里先随便给个大概)
+        np.copyto(physics.data.mocap_pos[0], [0.32, 0.5, 0.3])
+        np.copyto(physics.data.mocap_quat[0], [1, 0, 0, 0])
+
+        # reset gripper control (闭合)
+        close_ctrl = np.array([
+            PUPPET_GRIPPER_POSITION_CLOSE,
+            -PUPPET_GRIPPER_POSITION_CLOSE
+        ])
+        np.copyto(physics.data.ctrl, close_ctrl)
+
+    def initialize_episode(self, physics):
+        """Sets the state of the environment at the start of each episode."""
+        self.initialize_robots(physics)
+
+        # 随机放置方块
+        cube_pose = sample_box_pose()
+        box_start_idx = physics.model.name2id('red_box_joint', 'joint')
+        np.copyto(physics.data.qpos[box_start_idx : box_start_idx + 7], cube_pose)
+
+        super().initialize_episode(physics)
+
+    @staticmethod
+    def get_qpos(physics):
+        qpos_raw = physics.data.qpos.copy()[:8]
+        arm_qpos = qpos_raw[:6]
+        gripper_qpos = [PUPPET_GRIPPER_POSITION_NORMALIZE_FN(qpos_raw[6])]
+        return np.concatenate([arm_qpos, gripper_qpos])
+
+    @staticmethod
+    def get_qvel(physics):
+        qvel_raw = physics.data.qvel.copy()[:8]
+        arm_qvel = qvel_raw[:6]
+        gripper_qvel = [PUPPET_GRIPPER_VELOCITY_NORMALIZE_FN(qvel_raw[6])]
+        return np.concatenate([arm_qvel, gripper_qvel])
+
+    @staticmethod
+    def get_env_state(physics):
+        env_state = physics.data.qpos.copy()[8:]  # 8 = 单臂+gripper
+        return env_state
+
+    def get_observation(self, physics):
+        obs = collections.OrderedDict()
+        obs['qpos'] = self.get_qpos(physics)
+        obs['qvel'] = self.get_qvel(physics)
+        obs['env_state'] = self.get_env_state(physics)
+        obs['images'] = dict()
+        obs['images']['top'] = physics.render(height=480, width=640, camera_id='top')
+        obs['images']['angle'] = physics.render(height=480, width=640, camera_id='angle')
+        # 起始 mocap pose
+        obs['mocap_pose'] = np.concatenate([physics.data.mocap_pos[0], physics.data.mocap_quat[0]]).copy()
+
+        obs['gripper_ctrl'] = physics.data.ctrl.copy()
+        return obs
+
+    def get_reward(self, physics):
+        # 判断方块是否被抓住/抬起/放到目标区
+        reward = 0
+        all_contact_pairs = []
+        for i_contact in range(physics.data.ncon):
+            id1 = physics.data.contact[i_contact].geom1
+            id2 = physics.data.contact[i_contact].geom2
+            name1 = physics.model.id2name(id1, 'geom')
+            name2 = physics.model.id2name(id2, 'geom')
+            all_contact_pairs.append((name1, name2))
+
+        touch_gripper = ("red_box", "vx300s_right/10_right_gripper_finger") in all_contact_pairs
+        touch_table = ("red_box", "table") in all_contact_pairs
+
+        if touch_gripper:
+            reward = 1
+        if touch_gripper and not touch_table:  # lifted
+            reward = 2
+
+        box_pos = physics.data.qpos[8:11]  # box 的位置 (x,y,z)
+
+        offset = np.array([-0.2, 0.2, 0.0])
+        place_xyz = box_pos + offset
+        if np.linalg.norm(box_pos[:2] - place_xyz[:2]) < 0.5:
+            reward = 3
         return reward

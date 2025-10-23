@@ -13,6 +13,9 @@ from constants import PUPPET_GRIPPER_POSITION_NORMALIZE_FN
 from constants import PUPPET_GRIPPER_VELOCITY_NORMALIZE_FN
 
 import IPython
+
+from utils import sample_box_pose
+
 e = IPython.embed
 
 BOX_POSE = [None] # to be changed from outside
@@ -39,6 +42,12 @@ def make_sim_env(task_name):
         xml_path = os.path.join(XML_DIR, f'bimanual_viperx_transfer_cube.xml')
         physics = mujoco.Physics.from_xml_path(xml_path)
         task = TransferCubeTask(random=False)
+        env = control.Environment(physics, task, time_limit=20, control_timestep=DT,
+                                  n_sub_steps=None, flat_observation=False)
+    elif 'sim_pick_place_scripted' in task_name:
+        xml_path = os.path.join(XML_DIR, f'single_viperx_pick_place.xml')
+        physics = mujoco.Physics.from_xml_path(xml_path)
+        task = SingleArmPickPlaceTask(random=False)
         env = control.Environment(physics, task, time_limit=20, control_timestep=DT,
                                   n_sub_steps=None, flat_observation=False)
     elif 'sim_insertion' in task_name:
@@ -271,6 +280,96 @@ def test_sim_teleop():
 
         plt_img.set_data(ts.observation['images']['angle'])
         plt.pause(0.02)
+
+class SingleArmPickPlaceTask(base.Task):
+    def __init__(self, random=None):
+        super().__init__(random=random)
+        self.max_reward = 3   # 0: fail, 1: grasped, 2: lifted, 3: placed
+
+    def before_step(self, action, physics):
+        """
+        action: [6 arm joints, 1 gripper normalized]
+        """
+        arm_action = action[:6]
+
+        normalized_gripper = action[6]
+
+        gripper_action = PUPPET_GRIPPER_POSITION_UNNORMALIZE_FN(normalized_gripper)
+
+
+        full_gripper_action = [gripper_action, -gripper_action]
+        env_action = np.concatenate([arm_action, full_gripper_action])
+        super().before_step(env_action, physics)
+
+    def initialize_episode(self, physics):
+        """初始化 episode：重置机器人、方块位置"""
+        with physics.reset_context():
+            physics.named.data.qpos[:8] = START_ARM_POSE
+            np.copyto(physics.data.ctrl, START_ARM_POSE)
+
+            assert BOX_POSE[0] is not None
+            physics.named.data.qpos[-7:] = BOX_POSE[0]
+        super().initialize_episode(physics)
+
+    @staticmethod
+    def get_env_state(physics):
+        # 单臂前 8 维 qpos，其余是物体
+        env_state = physics.data.qpos.copy()[8:]
+        return env_state
+
+    @staticmethod
+    def get_qpos(physics):
+        qpos_raw = physics.data.qpos.copy()[:8]
+        arm_qpos = qpos_raw[:6]
+        gripper_qpos = [PUPPET_GRIPPER_POSITION_NORMALIZE_FN(qpos_raw[6])]
+        return np.concatenate([arm_qpos, gripper_qpos])
+
+    @staticmethod
+    def get_qvel(physics):
+        qvel_raw = physics.data.qvel.copy()[:8]
+        arm_qvel = qvel_raw[:6]
+        gripper_qvel = [PUPPET_GRIPPER_POSITION_NORMALIZE_FN(qvel_raw[6])]
+        return np.concatenate([arm_qvel, gripper_qvel])
+
+
+    def get_observation(self, physics):
+        obs = collections.OrderedDict()
+        obs['qpos'] = self.get_qpos(physics)  # 单臂 qpos
+        obs['qvel'] = self.get_qvel(physics)   # 单臂 qvel
+        obs['env_state'] = self.get_env_state(physics)
+        obs['images'] = dict()
+        obs['images']['top'] = physics.render(height=480, width=640, camera_id='top')
+        obs['images']['angle'] = physics.render(height=480, width=640, camera_id='angle')
+
+        return obs
+
+    def get_reward(self, physics):
+        """奖励：抓住 → 抬起 → 放到目标位置"""
+        reward = 0
+        all_contact_pairs = []
+        for i_contact in range(physics.data.ncon):
+            id1 = physics.data.contact[i_contact].geom1
+            id2 = physics.data.contact[i_contact].geom2
+            name1 = physics.model.id2name(id1, 'geom')
+            name2 = physics.model.id2name(id2, 'geom')
+            all_contact_pairs.append((name1, name2))
+
+        touch_gripper = ("red_box", "vx300s/10_gripper_finger") in all_contact_pairs
+        touch_table = ("red_box", "table") in all_contact_pairs
+
+        if touch_gripper:
+            reward = 1
+        if touch_gripper and not touch_table:  # lifted
+            reward = 2
+
+        # 判断是否放到目标区域
+        box_pos = physics.data.qpos[8:11]  # box 的位置 (x,y,z)
+        offset = np.array([0.0, 0.2, 0.0])
+        goal_center = box_pos + offset   # 桌子中心上方
+        if np.linalg.norm(box_pos[:2] - goal_center[:2]) < 0.5:
+            reward = 3
+
+        return reward
 
 
 if __name__ == '__main__':

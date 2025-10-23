@@ -13,8 +13,9 @@ class BasePolicy:
     def __init__(self, inject_noise=False):
         self.inject_noise = inject_noise
         self.step_count = 0
-        self.left_trajectory = None
-        self.right_trajectory = None
+        # self.left_trajectory = None
+        # self.right_trajectory = None
+        self.trajectory = None
 
     def generate_trajectory(self, ts_first):
         raise NotImplementedError
@@ -38,30 +39,42 @@ class BasePolicy:
         if self.step_count == 0:
             self.generate_trajectory(ts)
 
-        # obtain left and right waypoints
-        if self.left_trajectory[0]['t'] == self.step_count:
-            self.curr_left_waypoint = self.left_trajectory.pop(0)
-        next_left_waypoint = self.left_trajectory[0]
+        # # obtain left and right waypoints
+        # if self.left_trajectory[0]['t'] == self.step_count:
+        #     self.curr_left_waypoint = self.left_trajectory.pop(0)
+        # next_left_waypoint = self.left_trajectory[0]
+        #
+        # if self.right_trajectory[0]['t'] == self.step_count:
+        #     self.curr_right_waypoint = self.right_trajectory.pop(0)
+        # next_right_waypoint = self.right_trajectory[0]
 
-        if self.right_trajectory[0]['t'] == self.step_count:
-            self.curr_right_waypoint = self.right_trajectory.pop(0)
-        next_right_waypoint = self.right_trajectory[0]
 
-        # interpolate between waypoints to obtain current pose and gripper command
-        left_xyz, left_quat, left_gripper = self.interpolate(self.curr_left_waypoint, next_left_waypoint, self.step_count)
-        right_xyz, right_quat, right_gripper = self.interpolate(self.curr_right_waypoint, next_right_waypoint, self.step_count)
+        if self.trajectory[0]['t'] == self.step_count:
+            self.curr_waypoint = self.trajectory.pop(0)
+        next_waypoint = self.trajectory[0]
+
+
+        # # interpolate between waypoints to obtain current pose and gripper command
+        # left_xyz, left_quat, left_gripper = self.interpolate(self.curr_left_waypoint, next_left_waypoint, self.step_count)
+        # right_xyz, right_quat, right_gripper = self.interpolate(self.curr_right_waypoint, next_right_waypoint, self.step_count)
+
+        xyz, quat, gripper = self.interpolate(self.curr_waypoint, next_waypoint, self.step_count)
 
         # Inject noise
         if self.inject_noise:
             scale = 0.01
-            left_xyz = left_xyz + np.random.uniform(-scale, scale, left_xyz.shape)
-            right_xyz = right_xyz + np.random.uniform(-scale, scale, right_xyz.shape)
+        #    left_xyz = left_xyz + np.random.uniform(-scale, scale, left_xyz.shape)
+        #    right_xyz = right_xyz + np.random.uniform(-scale, scale, right_xyz.shape)
+            xyz = xyz + np.random.uniform(-scale, scale, xyz.shape)
+        # action_left = np.concatenate([left_xyz, left_quat, [left_gripper]])
+        # action_right = np.concatenate([right_xyz, right_quat, [right_gripper]])
 
-        action_left = np.concatenate([left_xyz, left_quat, [left_gripper]])
-        action_right = np.concatenate([right_xyz, right_quat, [right_gripper]])
+        action = np.concatenate([xyz, quat, [gripper]])
+
 
         self.step_count += 1
-        return np.concatenate([action_left, action_right])
+        # return np.concatenate([action_left, action_right])
+        return action
 
 
 class PickAndTransferPolicy(BasePolicy):
@@ -103,6 +116,34 @@ class PickAndTransferPolicy(BasePolicy):
             {"t": 400, "xyz": meet_xyz + np.array([0.1, 0, 0]), "quat": gripper_pick_quat.elements, "gripper": 1}, # stay
         ]
 
+class PickAndPlacePolicy(BasePolicy):
+
+    def generate_trajectory(self, ts_first):
+
+        init_pose = ts_first.observation['mocap_pose']
+
+        box_info = np.array(ts_first.observation['env_state'])
+        box_xyz = box_info[:3]
+        box_quat = box_info[3:]
+        # print(f"Generate trajectory for {box_xyz=}")
+
+        offset = np.array([-0.2, 0.2, 0.0])
+        place_xyz = box_xyz + offset
+        place_quat = np.array([1, 0, 0, 0])
+
+        gripper_quat = Quaternion(init_pose[3:]) * Quaternion(axis=[0,1,0], degrees=-60)
+
+        self.trajectory = [
+            {"t": 0,   "xyz": init_pose[:3], "quat": init_pose[3:], "gripper": 1},  # 初始张开
+            {"t": 50,  "xyz": box_xyz + np.array([0,0,0.1]), "quat": gripper_quat.elements, "gripper": 1},  # 到物体上方
+            {"t": 100, "xyz": box_xyz + np.array([0,0,-0.01]), "quat": gripper_quat.elements, "gripper": 1},  # 下压
+            {"t": 150, "xyz": box_xyz + np.array([0,0,-0.01]), "quat": gripper_quat.elements, "gripper": 0},  # 闭合夹取
+            {"t": 220, "xyz": box_xyz + np.array([0,0,0.2]), "quat": gripper_quat.elements, "gripper": 0},  # 抬起
+            {"t": 290, "xyz": place_xyz + np.array([0,0,0.2]), "quat": place_quat, "gripper": 0},  # 移到目标上方
+            {"t": 350, "xyz": place_xyz, "quat": place_quat, "gripper": 0},  # 放下
+            {"t": 400, "xyz": place_xyz, "quat": place_quat, "gripper": 1},  # 打开释放
+
+        ]
 
 class InsertionPolicy(BasePolicy):
 

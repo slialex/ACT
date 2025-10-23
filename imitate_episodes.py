@@ -47,7 +47,8 @@ def main(args):
     camera_names = task_config['camera_names']
 
     # fixed parameters
-    state_dim = 14
+    # state_dim = 14
+    state_dim = 7
     lr_backbone = 1e-5
     backbone = 'resnet18'
     if policy_class == 'ACT':
@@ -205,6 +206,8 @@ def eval_bc(config, ckpt_name, save_episode=True):
             BOX_POSE[0] = sample_box_pose() # used in sim reset
         elif 'sim_insertion' in task_name:
             BOX_POSE[0] = np.concatenate(sample_insertion_pose()) # used in sim reset
+        elif 'sim_pick_place' in task_name:
+            BOX_POSE[0] = sample_box_pose()
 
         ts = env.reset()
 
@@ -268,6 +271,14 @@ def eval_bc(config, ckpt_name, save_episode=True):
                 raw_action = raw_action.squeeze(0).cpu().numpy()
                 action = post_process(raw_action)
                 target_qpos = action
+                # target_qpos[6] = target_qpos[6] * 0.1
+                # target_qpos[7] = target_qpos[6] * -1
+                # target_qpos = np.concatenate([target_qpos, np.array([0])])
+
+                print("target_qpos", target_qpos)
+
+                print("Joint limits (lower, upper) for each joint:")
+                print(env.physics.model.jnt_range)
 
                 ### step the environment
                 ts = env.step(target_qpos)

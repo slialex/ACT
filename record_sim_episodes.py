@@ -8,7 +8,7 @@ import h5py
 from constants import PUPPET_GRIPPER_POSITION_NORMALIZE_FN, SIM_TASK_CONFIGS
 from ee_sim_env import make_ee_sim_env
 from sim_env import make_sim_env, BOX_POSE
-from scripted_policy import PickAndTransferPolicy, InsertionPolicy
+from scripted_policy import PickAndTransferPolicy, InsertionPolicy, PickAndPlacePolicy
 
 import IPython
 e = IPython.embed
@@ -29,6 +29,7 @@ def main(args):
     onscreen_render = args['onscreen_render']
     inject_noise = False
     render_cam_name = 'angle'
+    render_cam_name = 'top'
 
     if not os.path.isdir(dataset_dir):
         os.makedirs(dataset_dir, exist_ok=True)
@@ -39,6 +40,8 @@ def main(args):
         policy_cls = PickAndTransferPolicy
     elif task_name == 'sim_insertion_scripted':
         policy_cls = InsertionPolicy
+    elif task_name == 'sim_pick_place_scripted':
+        policy_cls = PickAndPlacePolicy
     else:
         raise NotImplementedError
 
@@ -67,6 +70,10 @@ def main(args):
 
         episode_return = np.sum([ts.reward for ts in episode[1:]])
         episode_max_reward = np.max([ts.reward for ts in episode[1:]])
+        # debug
+        print("episode_max_reward:", episode_max_reward)
+        print("env.task.max_reward:", env.task.max_reward)
+
         if episode_max_reward == env.task.max_reward:
             print(f"{episode_idx=} Successful, {episode_return=}")
         else:
@@ -76,12 +83,25 @@ def main(args):
         # replace gripper pose with gripper control
         gripper_ctrl_traj = [ts.observation['gripper_ctrl'] for ts in episode]
         for joint, ctrl in zip(joint_traj, gripper_ctrl_traj):
-            left_ctrl = PUPPET_GRIPPER_POSITION_NORMALIZE_FN(ctrl[0])
-            right_ctrl = PUPPET_GRIPPER_POSITION_NORMALIZE_FN(ctrl[2])
-            joint[6] = left_ctrl
-            joint[6+7] = right_ctrl
+            # left_ctrl = PUPPET_GRIPPER_POSITION_NORMALIZE_FN(ctrl[0])
+            # right_ctrl = PUPPET_GRIPPER_POSITION_NORMALIZE_FN(ctrl[2])
+            # joint[6] = left_ctrl
+            # joint[6+7] = right_ctrl
+
+            gripper_ctrl = PUPPET_GRIPPER_POSITION_NORMALIZE_FN(ctrl[0])
+            joint[6] = gripper_ctrl
 
         subtask_info = episode[0].observation['env_state'].copy() # box pose at step 0
+
+        # # debug
+        # print("=== BEFORE DELETE ===")
+        # print("example qpos shape:", episode[0].observation['qpos'].shape, "dtype:",
+        #       type(episode[0].observation['qpos']))
+        # print("example gripper_ctrl shape:", episode[0].observation['gripper_ctrl'].shape, "value:",
+        #       episode[0].observation['gripper_ctrl'][:3])
+        # print("joint_traj len:", len(joint_traj), "gripper_ctrl_traj len:", len(gripper_ctrl_traj))
+        # print("joint_traj[0] sample:", np.asarray(joint_traj[0]).shape, joint_traj[0][:10])
+
 
         # clear unused variables
         del env
@@ -167,9 +187,19 @@ def main(args):
                                          chunks=(1, 480, 640, 3), )
             # compression='gzip',compression_opts=2,)
             # compression=32001, compression_opts=(0, 0, 0, 0, 9, 1, 1), shuffle=False)
-            qpos = obs.create_dataset('qpos', (max_timesteps, 14))
-            qvel = obs.create_dataset('qvel', (max_timesteps, 14))
-            action = root.create_dataset('action', (max_timesteps, 14))
+            # qpos = obs.create_dataset('qpos', (max_timesteps, 14))
+            # qvel = obs.create_dataset('qvel', (max_timesteps, 14))
+            # action = root.create_dataset('action', (max_timesteps, 14))
+            # qpos = obs.create_dataset('qpos', (max_timesteps, 7))
+            # qvel = obs.create_dataset('qvel', (max_timesteps, 7))
+            # action = root.create_dataset('action', (max_timesteps, 7))
+            qpos_dim = data_dict['/observations/qpos'][0].shape[0]
+            qvel_dim = data_dict['/observations/qvel'][0].shape[0]
+            act_dim = data_dict['/action'][0].shape[0]
+
+            qpos = obs.create_dataset('qpos', (max_timesteps, qpos_dim))
+            qvel = obs.create_dataset('qvel', (max_timesteps, qvel_dim))
+            action = root.create_dataset('action', (max_timesteps, act_dim))
 
             for name, array in data_dict.items():
                 root[name][...] = array
