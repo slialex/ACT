@@ -68,6 +68,8 @@ def main(args):
                          'dec_layers': dec_layers,
                          'nheads': nheads,
                          'camera_names': camera_names,
+                         'force_weight': args.get('force_weight', 0.01),
+                         'contact_threshold': args.get('contact_threshold', 0.0),
                          }
     elif policy_class == 'CNNMLP':
         policy_config = {'lr': args['lr'], 'lr_backbone': lr_backbone, 'backbone' : backbone, 'num_queries': 1,
@@ -251,8 +253,16 @@ def eval_bc(config, ckpt_name, save_episode=True):
 
                 ### query policy
                 if config['policy_class'] == "ACT":
+                    # Get additional observations for force-aware model
+                    qvel_numpy = np.array(obs.get('qvel', np.zeros(7)))
+                    force_numpy = np.array(obs.get('force', np.zeros(3)))
+                    ee_numpy = np.array(obs.get('ee_pos', np.zeros(3)))
+                    qvel_t = torch.from_numpy((qvel_numpy - stats.get('qvel_mean', np.zeros(7))) / stats.get('qvel_std', np.ones(7))).float().cuda().unsqueeze(0)
+                    force_t = torch.from_numpy((force_numpy - stats.get('force_mean', np.zeros(3))) / stats.get('force_std', np.ones(3))).float().cuda().unsqueeze(0)
+                    ee_t = torch.from_numpy((ee_numpy - stats.get('ee_mean', np.zeros(3))) / stats.get('ee_std', np.ones(3))).float().cuda().unsqueeze(0)
+
                     if t % query_frequency == 0:
-                        all_actions = policy(qpos, curr_image)
+                        all_actions = policy(qpos, qvel_t, force_t, ee_t, curr_image)
                     if temporal_agg:
                         all_time_actions[[t], t:t+num_queries] = all_actions
                         actions_for_curr_step = all_time_actions[:, t]
@@ -328,9 +338,16 @@ def eval_bc(config, ckpt_name, save_episode=True):
 
 
 def forward_pass(data, policy):
-    image_data, qpos_data, action_data, is_pad = data
-    image_data, qpos_data, action_data, is_pad = image_data.cuda(), qpos_data.cuda(), action_data.cuda(), is_pad.cuda()
-    return policy(qpos_data, image_data, action_data, is_pad) # TODO remove None
+    image_data, qpos_data, qvel_data, force_data, ee_data, action_data, force_seq_data, is_pad = data
+    image_data = image_data.cuda()
+    qpos_data = qpos_data.cuda()
+    qvel_data = qvel_data.cuda()
+    force_data = force_data.cuda()
+    ee_data = ee_data.cuda()
+    action_data = action_data.cuda()
+    force_seq_data = force_seq_data.cuda()
+    is_pad = is_pad.cuda()
+    return policy(qpos_data, qvel_data, force_data, ee_data, image_data, action_data, is_pad, force_seq_data)
 
 
 def train_bc(train_dataloader, val_dataloader, config):
@@ -450,5 +467,7 @@ if __name__ == '__main__':
     parser.add_argument('--hidden_dim', action='store', type=int, help='hidden_dim', required=False)
     parser.add_argument('--dim_feedforward', action='store', type=int, help='dim_feedforward', required=False)
     parser.add_argument('--temporal_agg', action='store_true')
+    parser.add_argument('--force_weight', action='store', type=float, help='Force prediction auxiliary loss weight', required=False, default=0.01)
+    parser.add_argument('--contact_threshold', action='store', type=float, help='Contact detection force threshold', required=False, default=0.0)
     
     main(vars(parser.parse_args()))

@@ -62,5 +62,11 @@ REAL_TASK_CONFIGS = {
         'episode_len': 290,              # 大概一个上限，先随便写一个就行，训练用不上 eval
         'camera_names': ['top', 'angle', 'roi_dish', 'top_mask'] # 和 hdf5 里 /observations/images 下的 key 对齐
     },
+        'pick_brain_force_aware': {
+        'dataset_dir': '/home/franka3/Projects/data/ACT_data/pick_human_brain_slice_2026_05_21',
+        'num_episodes': 198,
+        'episode_len': 2000,
+        'camera_names': ['top', 'angle']
+    },
 
 }
