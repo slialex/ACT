@@ -98,11 +98,12 @@ def pad_collate(batch):
     # 🌟 动态寻找当前 batch 里最长的那个序列长度，自动用 0.0 补齐
     actions_padded = pad_sequence(actions, batch_first=True, padding_value=0.0)
     force_seqs_padded = pad_sequence(force_seqs, batch_first=True, padding_value=0.0)
+    assert force_seqs_padded.shape[:2] == actions_padded.shape[:2], \
+        f"force_seqs and actions must have same padded shape: {force_seqs_padded.shape} vs {actions_padded.shape}"
 
-    # 🌟 动态生成原版模型训练极其需要的时序注意力掩码 is_pad
-    is_pad = torch.ones(actions_padded.shape[:2], dtype=torch.bool) # 先全填 True
+    is_pad = torch.ones(actions_padded.shape[:2], dtype=torch.bool)
     for i, a in enumerate(actions):
-        is_pad[i, :len(a)] = False # 真实动作部分改成 False
+        is_pad[i, :len(a)] = False
 
     return images, qpos, qvel, force, ee, actions_padded, force_seqs_padded, is_pad
 
