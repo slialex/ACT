@@ -33,7 +33,7 @@ def get_sinusoid_encoding_table(n_position, d_hid):
 
 class DETRVAE(nn.Module):
     """ This is the DETR module that performs object detection """
-    def __init__(self, backbones, transformer, encoder, state_dim, num_queries, camera_names):
+    def __init__(self, backbones, transformer, encoder, state_dim, num_queries, camera_names, contact_threshold=0.0):
         """ Initializes the model.
         Parameters:
             backbones: torch module of the backbone to be used. See backbone.py
@@ -48,6 +48,7 @@ class DETRVAE(nn.Module):
         self.camera_names = camera_names
         self.transformer = transformer
         self.encoder = encoder
+        self.contact_threshold = contact_threshold
         hidden_dim = transformer.d_model
         self.action_head = nn.Linear(hidden_dim, state_dim)
         self.is_pad_head = nn.Linear(hidden_dim, 1)
@@ -55,33 +56,46 @@ class DETRVAE(nn.Module):
         if backbones is not None:
             self.input_proj = nn.Conv2d(backbones[0].num_channels, hidden_dim, kernel_size=1)
             self.backbones = nn.ModuleList(backbones)
-            # self.input_proj_robot_state = nn.Linear(14, hidden_dim)
-            self.input_proj_robot_state = nn.Linear(7, hidden_dim)
+            self.input_proj_qpos  = nn.Linear(7, hidden_dim)
+            self.input_proj_qvel  = nn.Linear(7, hidden_dim)
+            self.input_proj_force = nn.Linear(3, hidden_dim)
+            self.input_proj_ee    = nn.Linear(3, hidden_dim)
+            self.contact_proj     = nn.Linear(1, hidden_dim)
         else:
-            # input_dim = 14 + 7 # robot_state + env_state
-            # self.input_proj_robot_state = nn.Linear(14, hidden_dim)
-            self.input_proj_robot_state = nn.Linear(7, hidden_dim)
+            self.input_proj_qpos  = nn.Linear(7, hidden_dim)
+            self.input_proj_qvel  = nn.Linear(7, hidden_dim)
+            self.input_proj_force = nn.Linear(3, hidden_dim)
+            self.input_proj_ee    = nn.Linear(3, hidden_dim)
+            self.contact_proj     = nn.Linear(1, hidden_dim)
             self.input_proj_env_state = nn.Linear(7, hidden_dim)
-            self.pos = torch.nn.Embedding(2, hidden_dim)
+            self.pos = torch.nn.Embedding(6, hidden_dim)
             self.backbones = None
 
         # encoder extra parameters
         self.latent_dim = 32 # final size of latent z # TODO tune
         self.cls_embed = nn.Embedding(1, hidden_dim) # extra cls token embedding
-        # self.encoder_action_proj = nn.Linear(14, hidden_dim) # project action to embedding
-        # self.encoder_joint_proj = nn.Linear(14, hidden_dim)  # project qpos to embedding
-        self.encoder_action_proj = nn.Linear(7, hidden_dim) # project action to embedding (aligned with qpos and state_dim)
-        self.encoder_joint_proj = nn.Linear(7, hidden_dim)  # project qpos to embedding
+        self.encoder_action_proj = nn.Linear(state_dim, hidden_dim) # project action to embedding
+        self.encoder_joint_proj = nn.Linear(state_dim, hidden_dim)  # project qpos to embedding
         self.latent_proj = nn.Linear(hidden_dim, self.latent_dim*2) # project hidden state to latent std, var
         self.register_buffer('pos_table', get_sinusoid_encoding_table(1+1+num_queries, hidden_dim)) # [CLS], qpos, a_seq
 
         # decoder extra parameters
         self.latent_out_proj = nn.Linear(self.latent_dim, hidden_dim) # project latent sample to embedding
-        self.additional_pos_embed = nn.Embedding(2, hidden_dim) # learned position embedding for proprio and latent
+        self.additional_pos_embed = nn.Embedding(6, hidden_dim) # learned position embedding for 6 proprio+latent tokens
 
-    def forward(self, qpos, image, env_state, actions=None, is_pad=None):
+        # force predictor (auxiliary head)
+        self.force_predictor = nn.Sequential(
+            nn.Linear(self.latent_dim, 64),
+            nn.ReLU(),
+            nn.Linear(64, num_queries * 3),
+        )
+
+    def forward(self, qpos, qvel, force, ee_pos, image, env_state, actions=None, is_pad=None, force_seq=None):
         """
-        qpos: batch, qpos_dim
+        qpos: batch, qpos_dim (7)
+        qvel: batch, qvel_dim (7)
+        force: batch, force_dim (3)
+        ee_pos: batch, ee_dim (3)
         image: batch, num_cam, channel, height, width
         env_state: None
         actions: batch, seq, action_dim
@@ -122,26 +136,58 @@ class DETRVAE(nn.Module):
             all_cam_features = []
             all_cam_pos = []
             for cam_id, cam_name in enumerate(self.camera_names):
-                # features, pos = self.backbones[0](image[:, cam_id]) # HARDCODED
                 features, pos = self.backbones[cam_id](image[:, cam_id])
                 features = features[0] # take the last layer feature
                 pos = pos[0]
                 all_cam_features.append(self.input_proj(features))
                 all_cam_pos.append(pos)
-            # proprioception features
-            proprio_input = self.input_proj_robot_state(qpos)
+
+            # Project all proprioceptive signals
+            qpos_proj = self.input_proj_qpos(qpos)
+            qvel_proj = self.input_proj_qvel(qvel)
+            force_proj = self.input_proj_force(force)
+            ee_proj = self.input_proj_ee(ee_pos)
+
+            # Contact indicator from force norm
+            force_norm = torch.norm(force, dim=-1)  # (bs,)
+            is_contact = (force_norm > self.contact_threshold).float()
+            contact_embed = self.contact_proj(is_contact.unsqueeze(-1))
+
+            # Build addition_input as 6 tokens: latent, qpos, qvel, force, ee, contact
+            addition_input = torch.stack([
+                latent_input, qpos_proj, qvel_proj, force_proj, ee_proj, contact_embed
+            ], axis=0)
+
             # fold camera dimension into width dimension
             src = torch.cat(all_cam_features, axis=3)
             pos = torch.cat(all_cam_pos, axis=3)
-            hs = self.transformer(src, None, self.query_embed.weight, pos, latent_input, proprio_input, self.additional_pos_embed.weight)[0]
+            hs = self.transformer(src, None, self.query_embed.weight, pos,
+                                  addition_input, self.additional_pos_embed.weight)[0]
         else:
-            qpos = self.input_proj_robot_state(qpos)
-            env_state = self.input_proj_env_state(env_state)
-            transformer_input = torch.cat([qpos, env_state], axis=1) # seq length = 2
+            qpos_proj = self.input_proj_qpos(qpos)
+            qvel_proj = self.input_proj_qvel(qvel)
+            force_proj = self.input_proj_force(force)
+            ee_proj = self.input_proj_ee(ee_pos)
+            force_norm = torch.norm(force, dim=-1)
+            is_contact = (force_norm > self.contact_threshold).float()
+            contact_embed = self.contact_proj(is_contact.unsqueeze(-1))
+            env_state_proj = self.input_proj_env_state(env_state)
+            transformer_input = torch.stack([
+                qpos_proj, qvel_proj, force_proj, ee_proj, contact_embed, env_state_proj
+            ], axis=0)
             hs = self.transformer(transformer_input, None, self.query_embed.weight, self.pos.weight)[0]
+
         a_hat = self.action_head(hs)
         is_pad_hat = self.is_pad_head(hs)
-        return a_hat, is_pad_hat, [mu, logvar]
+
+        # Force prediction (auxiliary head, training only)
+        if is_training:
+            force_pred = self.force_predictor(latent_sample)
+            force_pred = force_pred.view(bs, self.num_queries, 3)
+        else:
+            force_pred = None
+
+        return a_hat, is_pad_hat, [mu, logvar], force_pred
 
 
 
@@ -249,6 +295,7 @@ def build(args):
 
     encoder = build_encoder(args)
 
+    contact_threshold = getattr(args, 'contact_threshold', 0.0)
     model = DETRVAE(
         backbones,
         transformer,
@@ -256,6 +303,7 @@ def build(args):
         state_dim=state_dim,
         num_queries=args.num_queries,
         camera_names=args.camera_names,
+        contact_threshold=contact_threshold,
     )
 
     n_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
