@@ -138,3 +138,10 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+/ckpt
+
+/ckpt_pick_place_new_action_200_data
+/ckpt_place_wforce_new_action_roi
+
+test_model.py

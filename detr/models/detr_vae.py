@@ -70,7 +70,7 @@ class DETRVAE(nn.Module):
         self.cls_embed = nn.Embedding(1, hidden_dim) # extra cls token embedding
         # self.encoder_action_proj = nn.Linear(14, hidden_dim) # project action to embedding
         # self.encoder_joint_proj = nn.Linear(14, hidden_dim)  # project qpos to embedding
-        self.encoder_action_proj = nn.Linear(7, hidden_dim) # project action to embedding
+        self.encoder_action_proj = nn.Linear(7, hidden_dim) # project action to embedding (aligned with qpos and state_dim)
         self.encoder_joint_proj = nn.Linear(7, hidden_dim)  # project qpos to embedding
         self.latent_proj = nn.Linear(hidden_dim, self.latent_dim*2) # project hidden state to latent std, var
         self.register_buffer('pos_table', get_sinusoid_encoding_table(1+1+num_queries, hidden_dim)) # [CLS], qpos, a_seq
@@ -122,7 +122,8 @@ class DETRVAE(nn.Module):
             all_cam_features = []
             all_cam_pos = []
             for cam_id, cam_name in enumerate(self.camera_names):
-                features, pos = self.backbones[0](image[:, cam_id]) # HARDCODED
+                # features, pos = self.backbones[0](image[:, cam_id]) # HARDCODED
+                features, pos = self.backbones[cam_id](image[:, cam_id])
                 features = features[0] # take the last layer feature
                 pos = pos[0]
                 all_cam_features.append(self.input_proj(features))
@@ -238,8 +239,11 @@ def build(args):
     # backbone = None # from state for now, no need for conv nets
     # From image
     backbones = []
-    backbone = build_backbone(args)
-    backbones.append(backbone)
+    # backbone = build_backbone(args)
+    # backbones.append(backbone)
+    for _ in args.camera_names:
+        backbone = build_backbone(args)
+        backbones.append(backbone)
 
     transformer = build_transformer(args)
 

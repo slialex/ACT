@@ -1,3 +1,4 @@
+from ntpath import exists
 import torch
 import numpy as np
 import os
@@ -39,16 +40,17 @@ def main(args):
         from constants import SIM_TASK_CONFIGS
         task_config = SIM_TASK_CONFIGS[task_name]
     else:
-        from aloha_scripts.constants import TASK_CONFIGS
-        task_config = TASK_CONFIGS[task_name]
+        print("Not sim")
+        from real_constants import REAL_TASK_CONFIGS
+        task_config = REAL_TASK_CONFIGS[task_name]
     dataset_dir = task_config['dataset_dir']
     num_episodes = task_config['num_episodes']
     episode_len = task_config['episode_len']
     camera_names = task_config['camera_names']
 
     # fixed parameters
-    # state_dim = 14
-    state_dim = 7
+    state_dim = 10
+    # state_dim = 8 
     lr_backbone = 1e-5
     backbone = 'resnet18'
     if policy_class == 'ACT':
@@ -110,6 +112,7 @@ def main(args):
     with open(stats_path, 'wb') as f:
         pickle.dump(stats, f)
 
+
     best_ckpt_info = train_bc(train_dataloader, val_dataloader, config)
     best_epoch, min_val_loss, best_state_dict = best_ckpt_info
 
@@ -146,7 +149,7 @@ def get_image(ts, camera_names):
         curr_images.append(curr_image)
     curr_image = np.stack(curr_images, axis=0)
     curr_image = torch.from_numpy(curr_image / 255.0).float().cuda().unsqueeze(0)
-    return curr_image
+    return curr_image 
 
 
 def eval_bc(config, ckpt_name, save_episode=True):
@@ -191,7 +194,7 @@ def eval_bc(config, ckpt_name, save_episode=True):
 
     query_frequency = policy_config['num_queries']
     if temporal_agg:
-        query_frequency = 1
+        query_frequency = 20
         num_queries = policy_config['num_queries']
 
     max_timesteps = int(max_timesteps * 1) # may increase for real-world tasks
@@ -340,6 +343,11 @@ def train_bc(train_dataloader, val_dataloader, config):
     set_seed(seed)
 
     policy = make_policy(policy_class, policy_config)
+    ckpt_name = "policy_last.ckpt"
+    ckpt_path = os.path.join(ckpt_dir, ckpt_name)
+    if (os.path.exists(ckpt_path)):
+        loading_status = policy.load_state_dict(torch.load(ckpt_path))
+        print(loading_status)
     policy.cuda()
     optimizer = make_optimizer(policy_class, policy)
 
@@ -388,7 +396,7 @@ def train_bc(train_dataloader, val_dataloader, config):
             summary_string += f'{k}: {v.item():.3f} '
         print(summary_string)
 
-        if epoch % 100 == 0:
+        if epoch % 500 == 0:
             ckpt_path = os.path.join(ckpt_dir, f'policy_epoch_{epoch}_seed_{seed}.ckpt')
             torch.save(policy.state_dict(), ckpt_path)
             plot_history(train_history, validation_history, epoch, ckpt_dir, seed)

@@ -9,6 +9,7 @@ e = IPython.embed
 class ACTPolicy(nn.Module):
     def __init__(self, args_override):
         super().__init__()
+        print(args_override)
         model, optimizer = build_ACT_model_and_optimizer(args_override)
         self.model = model # CVAE decoder
         self.optimizer = optimizer
@@ -39,6 +40,45 @@ class ACTPolicy(nn.Module):
 
     def configure_optimizers(self):
         return self.optimizer
+
+# class ACTPolicy(nn.Module):
+#     def __init__(self, args_override):
+#         super().__init__()
+#         print(args_override)
+#         model, optimizer = build_ACT_model_and_optimizer(args_override)
+#         self.model = model # CVAE decoder
+#         self.optimizer = optimizer
+#         self.kl_weight = args_override['kl_weight']
+#         print(f'KL Weight {self.kl_weight}')
+
+#     def __call__(self, qpos, image, actions=None, is_pad=None):
+#         env_state = None
+#         normalize = transforms.Normalize(mean=[0.485, 0.456, 0.406],
+#                                          std=[0.229, 0.224, 0.225])
+#         image = normalize(image)
+#         if actions is not None: # training time
+#             actions = actions[:, :self.model.num_queries]
+#             is_pad = is_pad[:, :self.model.num_queries]
+
+#             a_hat, is_pad_hat, (mu, logvar) = self.model(qpos, image, env_state, actions, is_pad)
+#             total_kld, dim_wise_kld, mean_kld = kl_divergence(mu, logvar)
+#             loss_dict = dict()
+            
+#             # 将 L1 Loss 改为 L2 Loss (MSE)
+#             all_mse = F.mse_loss(actions, a_hat, reduction='none')
+#             mse = (all_mse * ~is_pad.unsqueeze(-1)).mean()
+#             loss_dict['mse'] = mse  # 将键名从 'l1' 改为 'mse'
+            
+#             loss_dict['kl'] = total_kld[0]
+#             loss_dict['loss'] = loss_dict['mse'] + loss_dict['kl'] * self.kl_weight
+#             return loss_dict
+#         else: # inference time
+#             a_hat, _, (_, _) = self.model(qpos, image, env_state) # no action, sample from prior
+#             return a_hat
+
+#     def configure_optimizers(self):
+#         return self.optimizer
+
 
 
 class CNNMLPPolicy(nn.Module):
