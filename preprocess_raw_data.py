@@ -47,7 +47,6 @@ def process_episode(ep_path, out_path):
         # High-frequency signals (~100Hz, N frames)
         qpos = f['observations/qpos'][:]               # (N, 7)
         qvel = f['observations/qvel'][:]               # (N, 7)
-        action = f['action'][:]                         # (N, 8) diff format
         time_local = f['time_local'][:]                 # (N,)
         filtered_force = f['ee_state/filtered_force'][:]  # (N, 3)
         ee_pos = f['ee_state/pos'][:]                   # (N, 3)
@@ -61,6 +60,9 @@ def process_episode(ep_path, out_path):
 
     N = len(qpos)
     M = len(cam_ts)
+    assert len(qvel) == len(filtered_force) == len(ee_pos) == len(time_local) == N, \
+        f"Mismatched signal lengths in episode: qpos={N}, qvel={len(qvel)}, " \
+        f"force={len(filtered_force)}, ee={len(ee_pos)}, time={len(time_local)}"
 
     # ---- Time alignment ----
     # For each camera frame timestamp, find the nearest high-freq index
