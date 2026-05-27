@@ -68,7 +68,7 @@ class DETRVAE(nn.Module):
             self.input_proj_ee    = nn.Linear(3, hidden_dim)
             self.contact_proj     = nn.Linear(1, hidden_dim)
             self.input_proj_env_state = nn.Linear(7, hidden_dim)
-            self.pos = torch.nn.Embedding(6, hidden_dim)
+            self.pos = torch.nn.Embedding(7, hidden_dim)
             self.backbones = None
 
         # encoder extra parameters
@@ -172,10 +172,10 @@ class DETRVAE(nn.Module):
             is_contact = (force_norm > self.contact_threshold).float()
             contact_embed = self.contact_proj(is_contact.unsqueeze(-1))
             env_state_proj = self.input_proj_env_state(env_state)
-            transformer_input = torch.stack([
-                qpos_proj, qvel_proj, force_proj, ee_proj, contact_embed, env_state_proj
-            ], axis=0)
-            hs = self.transformer(transformer_input, None, self.query_embed.weight, self.pos.weight)[0]
+            src = torch.stack([
+                latent_input, qpos_proj, qvel_proj, force_proj, ee_proj, contact_embed, env_state_proj
+            ], axis=1)  # (bs, 7, hidden_dim)
+            hs = self.transformer(src, None, self.query_embed.weight, self.pos.weight)[0]
 
         a_hat = self.action_head(hs)
         is_pad_hat = self.is_pad_head(hs)
