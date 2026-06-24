@@ -625,8 +625,9 @@ from pathlib import Path
 import h5py
 
 
-TOP_CAMERA_KEY = "/observations/images/top"
-WRIST_CAMERA_KEY = "/observations/images/angle"
+# This dataset's historical labels are physically swapped.
+TOP_CAMERA_KEY = "/observations/images/angle"
+WRIST_CAMERA_KEY = "/observations/images/top"
 
 
 def _replace_dataset(group, name, shape, dtype, **kwargs):
@@ -1020,9 +1021,9 @@ indices = [0, 100, 200, 300, 500, 752]
 rows = []
 with h5py.File(source_path, "r") as source, h5py.File(output_path, "r") as output:
     for index in indices:
-        top = source["/observations/images/top"][index]
+        top = source["/observations/images/angle"][index]
         top_roi = output["/observations/images/top_roi"][index]
-        wrist = source["/observations/images/angle"][index]
+        wrist = source["/observations/images/top"][index]
         wrist_roi = output["/observations/images/wrist_roi"][index]
         rows.append(np.concatenate([top, top_roi, wrist, wrist_roi], axis=1))
 sheet = np.concatenate(rows, axis=0)
@@ -1092,3 +1093,22 @@ Do not use `--inplace` for the first full-dataset run.
 - Episode 0 source file remains unchanged.
 - Structural validation and contact-sheet inspection pass.
 - Only after those checks is the full dataset command approved.
+
+## Execution Result
+
+- Implemented `scripts/preprocess_add_top_roi.py` and
+  `tests/test_roi_preprocessing.py`.
+- Added 15 passing tests covering tracking, clamping, crop padding, detector
+  selection, physical camera mapping, HDF5 safety, and CLI path validation.
+- Real `episode_0` smoke test passed:
+  - top: detected `0.5618`, tracked `0.1965`, lost `0.2417`,
+    mean confidence `0.7356`;
+  - wrist: detected `0.3108`, tracked `0.2975`, lost `0.3918`,
+    mean confidence `0.5237`;
+  - both ROI shapes: `(753, 480, 640, 3)`.
+- Contact sheet:
+  `/tmp/roi_act_smoke.Z3MBFu/contact_sheet_mapped.jpg`.
+- The first smoke run exposed reversed historical HDF5 camera labels. The
+  implementation now maps physical top to `angle` and physical wrist to `top`.
+- Full processing is intentionally pending: projected output is about 333 GiB
+  while current free space is about 433 GiB.

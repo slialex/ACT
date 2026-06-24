@@ -13,11 +13,19 @@
 - 用户已批准设计并要求执行。
 - 完成详细实现计划：`docs/superpowers/plans/2026-06-24-roi-act-data-preprocessing.md`，覆盖 tracker、crop、YOLO adapter、原子 HDF5 写入、CLI、测试与 episode_0 smoke test。
 - 确认可用执行环境为 `/home/franka3/miniconda3/envs/yolov8/bin/python`，包含 Ultralytics 8.3.247、OpenCV 4.12.0 和 h5py 3.14.0；base Python 不包含 Ultralytics。
+- 已实现 `scripts/preprocess_add_top_roi.py`：双独立 tracker、固定 ROI edge padding、双 YOLO adapter、原子 HDF5 复制/替换、双路统计和批处理 CLI。
+- 已新增 `tests/test_roi_preprocessing.py`，15 项测试通过，覆盖 tracking、丢检预测、lost 冻结、边界 velocity、ROI padding、class 0 选择、HDF5 源文件保护、物理相机映射和路径安全。
+- episode_0 第一次 smoke test 暴露 HDF5 历史标签与物理视角相反：`/observations/images/angle` 是物理 top，`/observations/images/top` 是物理 wrist。通过 contact sheet 和两个 YOLO 对两路图像的 2x2 交叉检测确认后已修正。
+- 最终 episode_0 smoke test 通过：top detected/tracked/lost=`0.5618/0.1965/0.2417`，mean_conf=`0.7356`；wrist=`0.3108/0.2975/0.3918`，mean_conf=`0.5237`；两路 ROI shape 均为 `(753,480,640,3)`。
+- smoke 输出结构验证通过，原 episode_0 没有新增 ROI group；contact sheet 位于 `/tmp/roi_act_smoke.Z3MBFu/contact_sheet_mapped.jpg`。
 
 # 修改的文件
 
 - `docs/superpowers/specs/2026-06-24-roi-act-data-preprocessing-design.md`
 - `docs/superpowers/plans/2026-06-24-roi-act-data-preprocessing.md`
+- `scripts/__init__.py`
+- `scripts/preprocess_add_top_roi.py`
+- `tests/test_roi_preprocessing.py`
 - `SESSION.md`
 
 # 重要设计决策
@@ -27,12 +35,15 @@
 - ROI 固定裁剪 `320x320`，边界使用 edge padding，再 resize 回原相机分辨率。
 - 非 inplace 模式完整复制原 HDF5 后追加 ROI；inplace 也使用临时完整副本和原子替换，避免损坏数据。
 - `short_missing` 只区分短时和衰减追踪阶段，两者均编码为 tracked；`long_missing+1` 起编码为 lost。
+- 目标数据集必须按物理视角映射：top YOLO 读取 HDF5 `angle`，wrist YOLO 读取 HDF5 `top`；输出仍命名为 `top_roi/wrist_roi`。
+- tracker 中中心被图像边界 clamp 后，velocity 使用实际位移重新计算，避免持续向边界外预测。
+- 完整 ROI 数据集预计约 333GiB，当前磁盘可用约 433GiB；首次全量处理会只剩约 100GiB，因此未自动启动。
 
 # 待办事项
 
-- 按实现计划用 TDD 完成 `scripts/preprocess_add_top_roi.py`、tracker/crop 单元测试和 HDF5 集成测试。
-- 先对 `episode_0.hdf5` 做 smoke test 和 ROI 可视化检查，再批量处理完整数据集。
+- 决定是否接受约 333GiB 的输出占用并启动 198 episode 全量处理。
+- 数据生成完成后，再设计 ACT loader/model 对 `top_roi + roi_state` 的干净 ablation。
 
 # 下一步建议
 
-按 `docs/superpowers/plans/2026-06-24-roi-act-data-preprocessing.md` 从 Task 1 开始执行，完成 episode_0 smoke test 后再决定是否处理完整数据集。
+脚本和 episode_0 smoke test 已完成。下一步先确认是否启动完整数据集生成；建议输出到 `/home/franka3/Projects/data/ACT_data/pick_human_brain_slice_2026_05_21_roi`，不要使用 `--inplace`。

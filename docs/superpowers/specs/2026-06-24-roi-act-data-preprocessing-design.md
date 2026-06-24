@@ -18,8 +18,15 @@ Target dataset:
 
 ### 2.1 Image streams
 
-- Top camera: `/observations/images/top`
-- Wrist camera: `/observations/images/angle`
+The target dataset contains historical HDF5 labels that are reversed relative
+to the physical cameras:
+
+- Physical top camera: `/observations/images/angle`
+- Physical wrist camera: `/observations/images/top`
+
+This mapping was verified by contact-sheet inspection and a 2x2 cross-check of
+both YOLO models against both HDF5 streams. Output names use physical meaning:
+`top_roi` is generated from `angle`, and `wrist_roi` is generated from `top`.
 
 The current dataset stores both streams as `[T, 480, 640, 3]` `uint8` arrays.
 
