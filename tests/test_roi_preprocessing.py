@@ -15,6 +15,7 @@ from scripts.preprocess_add_top_roi import (
     WRIST_CAMERA_KEY,
     _episode_sort_key,
     crop_and_resize_roi,
+    parse_args,
     process_episode,
     select_best_detection,
     validate_run_paths,
@@ -98,7 +99,12 @@ class ROICropTest(unittest.TestCase):
     def test_center_crop_resizes_to_source_shape(self):
         image = np.arange(6 * 8 * 3, dtype=np.uint8).reshape(6, 8, 3)
 
-        roi = crop_and_resize_roi(image, center=[4.0, 3.0], roi_size=4)
+        roi = crop_and_resize_roi(
+            image,
+            center=[4.0, 3.0],
+            roi_width=4,
+            roi_height=2,
+        )
 
         self.assertEqual(roi.shape, image.shape)
         self.assertEqual(roi.dtype, np.uint8)
@@ -107,7 +113,12 @@ class ROICropTest(unittest.TestCase):
         image = np.zeros((4, 4, 3), dtype=np.uint8)
         image[0, 0] = [10, 20, 30]
 
-        roi = crop_and_resize_roi(image, center=[0.0, 0.0], roi_size=4)
+        roi = crop_and_resize_roi(
+            image,
+            center=[0.0, 0.0],
+            roi_width=4,
+            roi_height=2,
+        )
 
         np.testing.assert_array_equal(roi[0, 0], [10, 20, 30])
 
@@ -117,13 +128,36 @@ class ROICropTest(unittest.TestCase):
                 np.zeros((4, 4), dtype=np.uint8),
                 [2, 2],
                 4,
+                2,
             )
         with self.assertRaises(ValueError):
             crop_and_resize_roi(
                 np.zeros((4, 4, 3), dtype=np.uint8),
                 [2, 2],
                 0,
+                2,
             )
+        with self.assertRaises(ValueError):
+            crop_and_resize_roi(
+                np.zeros((4, 4, 3), dtype=np.uint8),
+                [2, 2],
+                4,
+                0,
+            )
+
+    def test_rectangular_crop_uses_requested_width_and_height_before_resize(self):
+        image = np.zeros((6, 8, 3), dtype=np.uint8)
+        image[2:4, 2:6] = 255
+
+        roi = crop_and_resize_roi(
+            image,
+            center=[4.0, 3.0],
+            roi_width=4,
+            roi_height=2,
+        )
+
+        self.assertEqual(roi.shape, image.shape)
+        self.assertGreater(float(roi.mean()), 200.0)
 
 
 class DetectionSelectionTest(unittest.TestCase):
@@ -210,7 +244,8 @@ class HDF5EpisodeProcessingTest(unittest.TestCase):
                 output,
                 top_detector=SequenceDetector(detections.copy()),
                 wrist_detector=SequenceDetector(detections.copy()),
-                roi_size=4,
+                roi_width=4,
+                roi_height=2,
                 alpha=0.7,
                 short_missing=1,
                 long_missing=2,
@@ -274,7 +309,8 @@ class HDF5EpisodeProcessingTest(unittest.TestCase):
                     output,
                     SequenceDetector([]),
                     SequenceDetector([]),
-                    roi_size=4,
+                    roi_width=4,
+                    roi_height=2,
                     alpha=0.7,
                     short_missing=1,
                     long_missing=2,
@@ -298,6 +334,13 @@ class RunPathValidationTest(unittest.TestCase):
                 validate_run_paths(path, None, inplace=True),
                 path.resolve(),
             )
+
+    def test_cli_uses_separate_roi_width_and_height(self):
+        args = parse_args(["--input_dir", "/tmp/input"])
+
+        self.assertEqual(args.roi_width, 320)
+        self.assertEqual(args.roi_height, 240)
+        self.assertFalse(hasattr(args, "roi_size"))
 
 
 class DatasetCameraMappingTest(unittest.TestCase):

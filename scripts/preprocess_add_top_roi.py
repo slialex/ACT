@@ -153,19 +153,26 @@ class StableCenterTracker:
         )
 
 
-def crop_and_resize_roi(image, center, roi_size):
+def crop_and_resize_roi(
+    image,
+    center,
+    roi_width,
+    roi_height,
+):
     image = np.asarray(image)
     if image.ndim != 3 or image.shape[2] != 3:
         raise ValueError("image must have shape [H, W, 3]")
-    if roi_size <= 0:
-        raise ValueError("roi_size must be positive")
+    if roi_width <= 0 or roi_height <= 0:
+        raise ValueError(
+            "ROI width and height must be positive"
+        )
 
     height, width = image.shape[:2]
     cx, cy = np.asarray(center, dtype=np.float32)
-    x0 = int(np.floor(cx - roi_size / 2.0))
-    y0 = int(np.floor(cy - roi_size / 2.0))
-    x1 = x0 + int(roi_size)
-    y1 = y0 + int(roi_size)
+    x0 = int(np.floor(cx - roi_width / 2.0))
+    y0 = int(np.floor(cy - roi_height / 2.0))
+    x1 = x0 + int(roi_width)
+    y1 = y0 + int(roi_height)
 
     pad_left = max(0, -x0)
     pad_top = max(0, -y0)
@@ -183,7 +190,7 @@ def crop_and_resize_roi(image, center, roi_size):
         y0 + pad_top:y1 + pad_top,
         x0 + pad_left:x1 + pad_left,
     ]
-    if crop.shape[:2] != (roi_size, roi_size):
+    if crop.shape[:2] != (roi_height, roi_width):
         raise RuntimeError(f"unexpected crop shape: {crop.shape}")
     resized = cv2.resize(
         crop,
@@ -291,7 +298,8 @@ def _process_camera_stream(
     conf_dataset,
     detector,
     tracker,
-    roi_size,
+    roi_width,
+    roi_height,
 ):
     counts = np.zeros(3, dtype=np.int64)
     detected_confidences = []
@@ -312,7 +320,8 @@ def _process_camera_stream(
         roi_dataset[index] = crop_and_resize_roi(
             image,
             output.center,
-            roi_size,
+            roi_width,
+            roi_height,
         )
         state_dataset[index] = output.roi_state
         center_dataset[index] = output.center
@@ -340,7 +349,8 @@ def process_episode(
     output_path,
     top_detector,
     wrist_detector,
-    roi_size,
+    roi_width,
+    roi_height,
     alpha,
     short_missing,
     long_missing,
@@ -427,7 +437,8 @@ def process_episode(
                     confidence,
                     detector,
                     tracker,
-                    roi_size,
+                    roi_width,
+                    roi_height,
                 )
             root.flush()
             for prefix, source in (("top", top), ("wrist", wrist)):
@@ -494,8 +505,10 @@ def _print_episode_stats(name, stats):
 
 
 def _validate_numeric_args(args):
-    if args.roi_size <= 0:
-        raise ValueError("--roi_size must be positive")
+    if args.roi_width <= 0 or args.roi_height <= 0:
+        raise ValueError(
+            "--roi_width and --roi_height must be positive"
+        )
     if not 0.0 <= args.alpha <= 1.0:
         raise ValueError("--alpha must be in [0, 1]")
     if (
@@ -552,7 +565,8 @@ def run_batch(args):
                 destination,
                 top_detector,
                 wrist_detector,
-                args.roi_size,
+                args.roi_width,
+                args.roi_height,
                 args.alpha,
                 args.short_missing,
                 args.long_missing,
@@ -582,7 +596,8 @@ def parse_args(argv=None):
     )
     parser.add_argument("--input_dir", required=True)
     parser.add_argument("--output_dir")
-    parser.add_argument("--roi_size", type=int, default=320)
+    parser.add_argument("--roi_width", type=int, default=320)
+    parser.add_argument("--roi_height", type=int, default=240)
     parser.add_argument("--alpha", type=float, default=0.7)
     parser.add_argument("--short_missing", type=int, default=5)
     parser.add_argument("--long_missing", type=int, default=15)

@@ -39,13 +39,16 @@
 - tracker 中中心被图像边界 clamp 后，velocity 使用实际位移重新计算，避免持续向边界外预测。
 - 完整 ROI 数据集预计约 333GiB，当前磁盘可用约 433GiB；首次全量处理会只剩约 100GiB，因此未自动启动。
 - ROI 超出原图时不截断尺寸：先按目标 `320x240` 计算可能为负数或越过宽高的边界，再用 `cv2.BORDER_REPLICATE` 复制最邻近的边缘像素补齐，确保始终得到完整 `[240,320,3]` crop，最后 resize 回原始 `640x480`。
+- 用户已批准 rectangular ROI spec；实现计划新增 Task 7，迁移 `--roi_size` 到 `--roi_width/--roi_height` 并重跑 episode_0。
+- 已完成 rectangular ROI 迁移：CLI 现在使用 `--roi_width 320 --roi_height 240`，内部严格裁出 `[240,320,3]` 后 resize 回原图。
+- 18 项 ROI preprocessing 测试通过；episode_0 smoke test 的双路检测/追踪统计与 square 版本一致。
+- 320x240 可视化位于 `/tmp/roi_act_smoke.Z3MBFu/contact_sheet_320x240.jpg`，确认无黑边且横纵放大比例更一致。
 
 # 待办事项
 
 - 决定是否接受约 333GiB 的输出占用并启动 198 episode 全量处理。
 - 数据生成完成后，再设计 ACT loader/model 对 `top_roi + roi_state` 的干净 ablation。
-- 按已确认的 rectangular ROI spec，把脚本从 `--roi_size` 改为 `--roi_width 320 --roi_height 240`，更新测试并重跑 episode_0 smoke test。
 
 # 下一步建议
 
-先完成 `320x240` rectangular ROI 接口与 smoke test，再决定是否启动完整数据集生成；完整输出仍建议放到 `/home/franka3/Projects/data/ACT_data/pick_human_brain_slice_2026_05_21_roi`，不要使用 `--inplace`。
+`320x240` rectangular ROI 接口与 smoke test 已完成。下一步决定是否启动完整数据集生成；完整输出仍建议放到 `/home/franka3/Projects/data/ACT_data/pick_human_brain_slice_2026_05_21_roi`，不要使用 `--inplace`。

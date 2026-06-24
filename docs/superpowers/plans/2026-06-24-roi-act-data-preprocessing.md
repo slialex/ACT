@@ -1112,3 +1112,125 @@ Do not use `--inplace` for the first full-dataset run.
   implementation now maps physical top to `angle` and physical wrist to `top`.
 - Full processing is intentionally pending: projected output is about 333 GiB
   while current free space is about 433 GiB.
+
+---
+
+### Task 7: Migrate Square ROI To 320x240 Rectangular ROI
+
+**Files:**
+- Modify: `scripts/preprocess_add_top_roi.py`
+- Modify: `tests/test_roi_preprocessing.py`
+- Modify: `SESSION.md`
+
+- [ ] **Step 1: Write failing rectangular crop and CLI tests**
+
+Update crop calls to use separate width and height and add:
+
+```python
+def test_rectangular_crop_uses_requested_width_and_height_before_resize(self):
+    image = np.zeros((6, 8, 3), dtype=np.uint8)
+    image[2:4, 2:6] = 255
+
+    roi = crop_and_resize_roi(
+        image,
+        center=[4.0, 3.0],
+        roi_width=4,
+        roi_height=2,
+    )
+
+    self.assertEqual(roi.shape, image.shape)
+
+
+def test_cli_uses_separate_roi_width_and_height(self):
+    args = parse_args(["--input_dir", "/tmp/input"])
+    self.assertEqual(args.roi_width, 320)
+    self.assertEqual(args.roi_height, 240)
+    self.assertFalse(hasattr(args, "roi_size"))
+```
+
+- [ ] **Step 2: Run tests and verify RED**
+
+```bash
+/home/franka3/miniconda3/envs/yolov8/bin/python \
+  -m unittest discover -s tests -p 'test_roi_preprocessing.py' -v
+```
+
+Expected: FAIL because crop and CLI still use `roi_size`.
+
+- [ ] **Step 3: Implement rectangular crop API**
+
+Change the crop helper to:
+
+```python
+def crop_and_resize_roi(image, center, roi_width, roi_height):
+    if roi_width <= 0 or roi_height <= 0:
+        raise ValueError("ROI width and height must be positive")
+    x0 = int(np.floor(cx - roi_width / 2.0))
+    y0 = int(np.floor(cy - roi_height / 2.0))
+    x1 = x0 + int(roi_width)
+    y1 = y0 + int(roi_height)
+    ...
+    if crop.shape[:2] != (roi_height, roi_width):
+        raise RuntimeError(f"unexpected crop shape: {crop.shape}")
+```
+
+Thread `roi_width` and `roi_height` through `_process_camera_stream`,
+`process_episode`, `run_batch`, and every test call.
+
+- [ ] **Step 4: Replace CLI argument**
+
+Remove:
+
+```python
+parser.add_argument("--roi_size", type=int, default=320)
+```
+
+Add:
+
+```python
+parser.add_argument("--roi_width", type=int, default=320)
+parser.add_argument("--roi_height", type=int, default=240)
+```
+
+Validate both values as positive.
+
+- [ ] **Step 5: Run tests and CLI verification**
+
+```bash
+/home/franka3/miniconda3/envs/yolov8/bin/python \
+  -m unittest discover -s tests -p 'test_roi_preprocessing.py' -v
+/home/franka3/miniconda3/envs/yolov8/bin/python \
+  scripts/preprocess_add_top_roi.py --help
+```
+
+Expected: all tests PASS and help lists `--roi_width` and `--roi_height` only.
+
+- [ ] **Step 6: Re-run episode 0 smoke test**
+
+```bash
+env CUDA_VISIBLE_DEVICES=0 \
+  /home/franka3/miniconda3/envs/yolov8/bin/python \
+  scripts/preprocess_add_top_roi.py \
+  --input_dir /tmp/roi_act_smoke.Z3MBFu/input \
+  --output_dir /tmp/roi_act_smoke.Z3MBFu/output \
+  --roi_width 320 \
+  --roi_height 240 \
+  --alpha 0.7 \
+  --short_missing 5 \
+  --long_missing 15 \
+  --velocity_decay 0.8
+```
+
+Expected: both streams succeed with output shape `(753, 480, 640, 3)`.
+
+**Execution result:**
+
+- Replaced `--roi_size` with `--roi_width` and `--roi_height`.
+- Crop helper now validates and extracts exact
+  `[roi_height, roi_width, 3]` regions.
+- 18 tests pass.
+- Episode 0 smoke statistics are unchanged:
+  - top: `0.5618/0.1965/0.2417`, mean confidence `0.7356`;
+  - wrist: `0.3108/0.2975/0.3918`, mean confidence `0.5237`.
+- Rectangular contact sheet:
+  `/tmp/roi_act_smoke.Z3MBFu/contact_sheet_320x240.jpg`.
