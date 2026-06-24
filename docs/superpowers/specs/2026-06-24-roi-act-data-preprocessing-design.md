@@ -49,7 +49,8 @@ The script accepts:
 
 - `--input_dir`: directory containing `episode_*.hdf5`;
 - `--output_dir`: destination directory;
-- `--roi_size`: fixed square crop size, default `320`;
+- `--roi_width`: fixed crop width, default `320`;
+- `--roi_height`: fixed crop height, default `240`;
 - `--alpha`: detected-center EMA weight, default `0.7`;
 - `--short_missing`: short missing-frame threshold, default `5`;
 - `--long_missing`: lost threshold, default `15`;
@@ -216,11 +217,15 @@ This preserves one ROI frame and one ROI state for every source frame.
 For each source frame:
 
 1. Use the stable center produced by the tracker.
-2. Construct a fixed `roi_size x roi_size` crop around the center.
+2. Construct a fixed `roi_width x roi_height` crop around the center.
 3. If the crop exceeds image boundaries, extend the source image with edge-replication padding.
-4. Extract an exact square crop.
+4. Extract an exact `[roi_height, roi_width, 3]` crop.
 5. Resize the crop back to the source stream's original `W x H`.
 6. Preserve source channel ordering and output `uint8`.
+
+For the first ROI-ACT experiment, both physical camera streams use a
+`320 x 240` crop. Width and height remain separate CLI parameters so future
+ablations can change the aspect ratio without changing code.
 
 The script does not convert BGR to RGB or add ACT/ImageNet normalization. Those operations remain in the existing ACT data loader and policy.
 
@@ -349,6 +354,7 @@ Before batch processing:
 - Temporary detection loss does not cause ROI jumps or missing output frames.
 - Long detection loss freezes the final predicted center and marks the state lost.
 - Initial missing detections use the image center and lost status.
+- ROI crop uses the configured width and height exactly before resizing.
 - ROI crop output preserves source resolution and `uint8` type.
 - Episode-level statistics are printed for both cameras.
 - The script passes unit and integration tests before processing the full dataset.
