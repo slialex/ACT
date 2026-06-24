@@ -205,11 +205,14 @@ class SequenceDetector:
 
 
 class HDF5EpisodeProcessingTest(unittest.TestCase):
-    def _write_episode(self, path, frames=4):
+    def _write_episode(self, path, frames=4, angle_frames=None):
+        if angle_frames is None:
+            angle_frames = frames
         top = np.zeros((frames, 6, 8, 3), dtype=np.uint8)
-        wrist = np.zeros((frames, 6, 8, 3), dtype=np.uint8)
+        wrist = np.zeros((angle_frames, 6, 8, 3), dtype=np.uint8)
         for index in range(frames):
             top[index] = index * 10
+        for index in range(angle_frames):
             wrist[index] = index * 20
         with h5py.File(path, "w") as root:
             root.attrs["sim"] = False
@@ -294,6 +297,47 @@ class HDF5EpisodeProcessingTest(unittest.TestCase):
                 )
             )
             self.assertAlmostEqual(ratio_sum, 1.0)
+
+    def test_camera_streams_with_different_lengths_are_processed_independently(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / "source.hdf5"
+            output = Path(tmpdir) / "output.hdf5"
+            self._write_episode(source, frames=4, angle_frames=3)
+            detections_4 = [
+                Detection(np.array([4.0, 3.0], dtype=np.float32), 0.9)
+            ] * 4
+            detections_3 = detections_4[:3]
+
+            process_episode(
+                source,
+                output,
+                top_detector=SequenceDetector(detections_3),
+                wrist_detector=SequenceDetector(detections_4),
+                roi_width=4,
+                roi_height=2,
+                alpha=0.7,
+                short_missing=1,
+                long_missing=2,
+                velocity_decay=0.8,
+            )
+
+            with h5py.File(output, "r") as root:
+                self.assertEqual(
+                    root["/observations/images/top_roi"].shape[0],
+                    3,
+                )
+                self.assertEqual(
+                    root["/observations/images/wrist_roi"].shape[0],
+                    4,
+                )
+                self.assertEqual(
+                    root["/observations/roi/top_roi_state"].shape,
+                    (3, 8),
+                )
+                self.assertEqual(
+                    root["/observations/roi/wrist_roi_state"].shape,
+                    (4, 8),
+                )
 
     def test_invalid_episode_does_not_replace_existing_output(self):
         with tempfile.TemporaryDirectory() as tmpdir:

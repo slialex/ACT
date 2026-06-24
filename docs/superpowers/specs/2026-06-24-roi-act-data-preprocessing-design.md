@@ -260,7 +260,6 @@ An episode fails without replacing its destination if:
 - either camera dataset is absent;
 - either image stream is empty;
 - image data is not rank 4 with three channels;
-- top and wrist stream lengths differ;
 - generated ROI/state sequence lengths do not match source lengths;
 - a write or final validation fails.
 
@@ -344,7 +343,8 @@ Before batch processing:
 1. Run only `episode_0.hdf5`.
 2. Save a small contact sheet of sampled top/wrist source and ROI frames outside the HDF5.
 3. Inspect ROI stability across detections, missing detections, and image boundaries.
-4. Confirm all reported ratios sum to one per camera.
+4. Confirm each ROI/state stream matches its own source camera length.
+5. Confirm all reported ratios sum to one per camera.
 
 ## 11. Acceptance Criteria
 

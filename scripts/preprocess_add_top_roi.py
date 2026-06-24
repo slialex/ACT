@@ -371,11 +371,6 @@ def process_episode(
         with h5py.File(temp_path, "r+") as root:
             top = _validate_camera_dataset(root, TOP_CAMERA_KEY)
             wrist = _validate_camera_dataset(root, WRIST_CAMERA_KEY)
-            if top.shape[0] != wrist.shape[0]:
-                raise ValueError(
-                    "camera length mismatch: "
-                    f"top={top.shape[0]} wrist={wrist.shape[0]}"
-                )
             image_group = root["/observations/images"]
             roi_group = root.require_group("/observations/roi")
             stream_stats = {}

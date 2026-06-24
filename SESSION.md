@@ -43,6 +43,8 @@
 - 已完成 rectangular ROI 迁移：CLI 现在使用 `--roi_width 320 --roi_height 240`，内部严格裁出 `[240,320,3]` 后 resize 回原图。
 - 18 项 ROI preprocessing 测试通过；episode_0 smoke test 的双路检测/追踪统计与 square 版本一致。
 - 320x240 可视化位于 `/tmp/roi_act_smoke.Z3MBFu/contact_sheet_320x240.jpg`，确认无黑边且横纵放大比例更一致。
+- 首次全量转换启动后发现 84/198 个 episode 的两路相机长度相差 1-2 帧；转换已暂停，避免按旧安全检查漏掉这些文件。
+- 修正策略：top/wrist ROI 分别严格匹配各自源相机长度，不再要求两路等长；不裁剪或改写任何原始 image/state/action 数据。
 
 # 待办事项
 
