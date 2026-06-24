@@ -45,12 +45,16 @@
 - 320x240 可视化位于 `/tmp/roi_act_smoke.Z3MBFu/contact_sheet_320x240.jpg`，确认无黑边且横纵放大比例更一致。
 - 首次全量转换启动后发现 84/198 个 episode 的两路相机长度相差 1-2 帧；转换已暂停，避免按旧安全检查漏掉这些文件。
 - 修正策略：top/wrist ROI 分别严格匹配各自源相机长度，不再要求两路等长；不裁剪或改写任何原始 image/state/action 数据。
+- 已用 19 项测试验证不等长相机流兼容，并提交 `6f84b3f fix: support unequal camera stream lengths`。
+- 完整 198 episode 转换已在 tmux 会话 `roi_act_convert` 中重新启动，GPU 0 Python PID 为 `1191048`。
+- 输出目录：`/home/franka3/Projects/data/ACT_data/pick_human_brain_slice_2026_05_21_roi`；日志：同目录 `preprocess.log`；PID 文件：同目录 `preprocess.pid`。
+- 已确认 `episode_1` 的 top/wrist 分别为 1006/1007 帧并成功生成对应 ROI，转换随后继续运行。
 
 # 待办事项
 
-- 决定是否接受约 333GiB 的输出占用并启动 198 episode 全量处理。
 - 数据生成完成后，再设计 ACT loader/model 对 `top_roi + roi_state` 的干净 ablation。
+- 等待完整转换结束，检查 `Done: total=198 success=198 failed=0`、输出文件数和磁盘余量。
 
 # 下一步建议
 
-`320x240` rectangular ROI 接口与 smoke test 已完成。下一步决定是否启动完整数据集生成；完整输出仍建议放到 `/home/franka3/Projects/data/ACT_data/pick_human_brain_slice_2026_05_21_roi`，不要使用 `--inplace`。
+完整数据集转换正在后台运行。使用 `tmux attach -t roi_act_convert` 查看实时输出，或运行 `tail -f /home/franka3/Projects/data/ACT_data/pick_human_brain_slice_2026_05_21_roi/preprocess.log` 查看日志。
