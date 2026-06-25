@@ -42,6 +42,7 @@ class TrackerOutput:
 class Detection:
     center: np.ndarray
     confidence: float
+    reset_tracking: bool = False
 
 
 class StableCenterTracker:
@@ -71,7 +72,14 @@ class StableCenterTracker:
             dtype=np.float32,
         )
 
-    def update(self, detected_center, confidence, width, height):
+    def update(
+        self,
+        detected_center,
+        confidence,
+        width,
+        height,
+        reset_tracking=False,
+    ):
         if width <= 0 or height <= 0:
             raise ValueError("image dimensions must be positive")
 
@@ -80,7 +88,7 @@ class StableCenterTracker:
             if detected.shape != (2,):
                 raise ValueError("detected_center must have shape (2,)")
             previous = self.center.copy() if self.center is not None else None
-            if not self.has_detected:
+            if not self.has_detected or reset_tracking:
                 self.center = self._clamp(detected, width, height)
                 self.velocity = np.zeros(2, dtype=np.float32)
             else:
@@ -235,6 +243,7 @@ class TopTemporalAssociator:
                 axis=0,
             ).astype(np.float32),
             confidence=float(self._pending[-1].confidence),
+            reset_tracking=True,
         )
         self._clear_pending()
         return confirmed
@@ -272,7 +281,14 @@ class TopTemporalAssociator:
                         -item[1].confidence,
                     )
                 )
-                return near_candidates[0][1]
+                selected = near_candidates[0][1]
+                if tracker.missing_count > tracker.long_missing:
+                    return Detection(
+                        center=selected.center.copy(),
+                        confidence=selected.confidence,
+                        reset_tracking=True,
+                    )
+                return selected
             if tracker.missing_count <= tracker.long_missing:
                 self._clear_pending()
                 return None
@@ -484,6 +500,11 @@ def _process_camera_stream(
             0.0 if detection is None else detection.confidence,
             width,
             height,
+            reset_tracking=(
+                False
+                if detection is None
+                else detection.reset_tracking
+            ),
         )
         roi_dataset[index] = crop_and_resize_roi(
             image,

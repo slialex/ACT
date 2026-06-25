@@ -371,6 +371,7 @@ class TopTemporalAssociatorTest(unittest.TestCase):
             third.center,
             [455.0, 350.0],
         )
+        self.assertTrue(third.reset_tracking)
 
     def test_inconsistent_pending_candidate_restarts_count(self):
         associator = TopTemporalAssociator(
@@ -452,7 +453,7 @@ class SequenceCandidateDetector:
 
 class CameraStreamGatingTest(unittest.TestCase):
     def test_pending_and_reacquisition_statuses_follow_gate(self):
-        frames = 9
+        frames = 10
         source = np.zeros((frames, 48, 64, 3), dtype=np.uint8)
         roi = np.zeros_like(source)
         state = np.zeros((frames, 8), dtype=np.float32)
@@ -470,6 +471,7 @@ class CameraStreamGatingTest(unittest.TestCase):
                 [make_detection(50, 35, 0.6)],
                 [make_detection(51, 35, 0.7)],
                 [make_detection(52, 35, 0.8)],
+                [],
             ]
         )
         tracker = StableCenterTracker(0.7, 1, 2, 0.8)
@@ -505,11 +507,23 @@ class CameraStreamGatingTest(unittest.TestCase):
                 STATUS_LOST,
                 STATUS_LOST,
                 STATUS_DETECTED,
+                STATUS_TRACKED,
             ],
         )
         np.testing.assert_allclose(
             confidence,
-            [0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.8],
+            [
+                0.0,
+                0.0,
+                0.8,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.8,
+                0.0,
+            ],
         )
         np.testing.assert_allclose(
             center[2],
@@ -517,8 +531,11 @@ class CameraStreamGatingTest(unittest.TestCase):
         )
         np.testing.assert_allclose(
             center[8],
-            [43.8, 35.3],
-            atol=1e-5,
+            [51.0, 35.0],
+        )
+        np.testing.assert_allclose(
+            center[9],
+            [51.0, 35.0],
         )
 
 
