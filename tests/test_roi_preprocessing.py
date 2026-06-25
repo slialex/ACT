@@ -16,6 +16,7 @@ from scripts.preprocess_add_top_roi import (
     WRIST_CAMERA_KEY,
     _episode_sort_key,
     _process_camera_stream,
+    _validate_numeric_args,
     crop_and_resize_roi,
     parse_args,
     process_episode,
@@ -818,6 +819,42 @@ class RunPathValidationTest(unittest.TestCase):
         self.assertEqual(args.roi_width, 320)
         self.assertEqual(args.roi_height, 240)
         self.assertFalse(hasattr(args, "roi_size"))
+        self.assertEqual(args.top_gate_radius, 120.0)
+        self.assertEqual(args.top_reacquire_frames, 3)
+        self.assertEqual(args.top_reacquire_radius, 50.0)
+        self.assertEqual(args.top_workspace_x_min, 0.05)
+        self.assertEqual(args.top_workspace_x_max, 0.95)
+        self.assertEqual(args.top_workspace_y_min, 0.42)
+        self.assertEqual(args.top_workspace_y_max, 0.98)
+        self.assertFalse(args.top_only)
+
+    def test_cli_rejects_invalid_top_gating_configuration(self):
+        invalid_arguments = (
+            ["--top_gate_radius", "0"],
+            ["--top_reacquire_frames", "0"],
+            ["--top_reacquire_radius", "-1"],
+            [
+                "--top_workspace_x_min",
+                "0.5",
+                "--top_workspace_x_max",
+                "0.5",
+            ],
+            [
+                "--top_workspace_y_min",
+                "0.8",
+                "--top_workspace_y_max",
+                "0.2",
+            ],
+        )
+
+        for extra_arguments in invalid_arguments:
+            with self.subTest(arguments=extra_arguments):
+                args = parse_args(
+                    ["--input_dir", "/tmp/input"]
+                    + extra_arguments
+                )
+                with self.assertRaises(ValueError):
+                    _validate_numeric_args(args)
 
 
 class DatasetCameraMappingTest(unittest.TestCase):

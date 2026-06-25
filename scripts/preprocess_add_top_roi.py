@@ -671,6 +671,8 @@ def validate_run_paths(input_dir, output_dir, inplace):
 def _print_episode_stats(name, stats):
     print(name)
     for stream in ("top", "wrist"):
+        if stream not in stats:
+            continue
         item = stats[stream]
         print(
             f"  {stream}: "
@@ -700,6 +702,34 @@ def _validate_numeric_args(args):
         raise ValueError(
             "--velocity_decay must be in [0, 1]"
         )
+    if args.top_gate_radius <= 0.0:
+        raise ValueError("--top_gate_radius must be positive")
+    if args.top_reacquire_frames < 1:
+        raise ValueError(
+            "--top_reacquire_frames must be at least 1"
+        )
+    if args.top_reacquire_radius <= 0.0:
+        raise ValueError(
+            "--top_reacquire_radius must be positive"
+        )
+    if not (
+        0.0
+        <= args.top_workspace_x_min
+        < args.top_workspace_x_max
+        <= 1.0
+    ):
+        raise ValueError(
+            "top workspace x bounds must be ordered within [0, 1]"
+        )
+    if not (
+        0.0
+        <= args.top_workspace_y_min
+        < args.top_workspace_y_max
+        <= 1.0
+    ):
+        raise ValueError(
+            "top workspace y bounds must be ordered within [0, 1]"
+        )
 
 
 def _episode_sort_key(path):
@@ -728,8 +758,10 @@ def run_batch(args):
 
     print(f"Loading top YOLO: {TOP_YOLO_MODEL}")
     top_detector = YoloSampleDetector(TOP_YOLO_MODEL)
-    print(f"Loading wrist YOLO: {WRIST_YOLO_MODEL}")
-    wrist_detector = YoloSampleDetector(WRIST_YOLO_MODEL)
+    wrist_detector = None
+    if not args.top_only:
+        print(f"Loading wrist YOLO: {WRIST_YOLO_MODEL}")
+        wrist_detector = YoloSampleDetector(WRIST_YOLO_MODEL)
 
     failures = []
     success_count = 0
@@ -738,6 +770,17 @@ def run_batch(args):
             source if args.inplace else output_dir / source.name
         )
         try:
+            top_associator = TopTemporalAssociator(
+                gate_radius=args.top_gate_radius,
+                reacquire_frames=args.top_reacquire_frames,
+                reacquire_radius=args.top_reacquire_radius,
+                workspace=(
+                    args.top_workspace_x_min,
+                    args.top_workspace_x_max,
+                    args.top_workspace_y_min,
+                    args.top_workspace_y_max,
+                ),
+            )
             stats = process_episode(
                 source,
                 destination,
@@ -749,6 +792,8 @@ def run_batch(args):
                 args.short_missing,
                 args.long_missing,
                 args.velocity_decay,
+                top_associator=top_associator,
+                top_only=args.top_only,
             )
             _print_episode_stats(source.name, stats)
             success_count += 1
@@ -784,6 +829,42 @@ def parse_args(argv=None):
         type=float,
         default=0.8,
     )
+    parser.add_argument(
+        "--top_gate_radius",
+        type=float,
+        default=120.0,
+    )
+    parser.add_argument(
+        "--top_reacquire_frames",
+        type=int,
+        default=3,
+    )
+    parser.add_argument(
+        "--top_reacquire_radius",
+        type=float,
+        default=50.0,
+    )
+    parser.add_argument(
+        "--top_workspace_x_min",
+        type=float,
+        default=0.05,
+    )
+    parser.add_argument(
+        "--top_workspace_x_max",
+        type=float,
+        default=0.95,
+    )
+    parser.add_argument(
+        "--top_workspace_y_min",
+        type=float,
+        default=0.42,
+    )
+    parser.add_argument(
+        "--top_workspace_y_max",
+        type=float,
+        default=0.98,
+    )
+    parser.add_argument("--top_only", action="store_true")
     parser.add_argument("--inplace", action="store_true")
     return parser.parse_args(argv)
 
