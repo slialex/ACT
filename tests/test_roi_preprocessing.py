@@ -546,6 +546,49 @@ class HDF5EpisodeProcessingTest(unittest.TestCase):
                 data=np.ones((frames, 7), dtype=np.float32),
             )
 
+    def _add_existing_roi(self, path):
+        with h5py.File(path, "r+") as root:
+            images = root["/observations/images"]
+            top_length, height, width, channels = images["angle"].shape
+            wrist_length = images["top"].shape[0]
+            images.create_dataset(
+                "top_roi",
+                data=np.full(
+                    (top_length, height, width, channels),
+                    11,
+                    dtype=np.uint8,
+                ),
+            )
+            images.create_dataset(
+                "wrist_roi",
+                data=np.full(
+                    (wrist_length, height, width, channels),
+                    22,
+                    dtype=np.uint8,
+                ),
+            )
+            roi = root.require_group("/observations/roi")
+            for prefix, length, value in (
+                ("top", top_length, 1),
+                ("wrist", wrist_length, 2),
+            ):
+                roi.create_dataset(
+                    f"{prefix}_roi_state",
+                    data=np.full((length, 8), value, np.float32),
+                )
+                roi.create_dataset(
+                    f"{prefix}_roi_center",
+                    data=np.full((length, 2), value, np.float32),
+                )
+                roi.create_dataset(
+                    f"{prefix}_roi_status",
+                    data=np.full(length, value, np.uint8),
+                )
+                roi.create_dataset(
+                    f"{prefix}_roi_conf",
+                    data=np.full(length, value, np.float32),
+                )
+
     def test_non_inplace_processing_preserves_source_and_adds_both_roi_streams(self):
         detections = [
             Detection(np.array([4.0, 3.0], dtype=np.float32), 0.9),
@@ -655,6 +698,79 @@ class HDF5EpisodeProcessingTest(unittest.TestCase):
                     root["/observations/roi/wrist_roi_state"].shape,
                     (4, 8),
                 )
+
+    def test_top_only_processing_preserves_wrist_and_original_data(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            episode = Path(tmpdir) / "episode.hdf5"
+            self._write_episode(episode)
+            self._add_existing_roi(episode)
+            with h5py.File(episode, "r") as root:
+                wrist_before = {
+                    key: root[key][:]
+                    for key in (
+                        "/observations/images/wrist_roi",
+                        "/observations/roi/wrist_roi_state",
+                        "/observations/roi/wrist_roi_center",
+                        "/observations/roi/wrist_roi_status",
+                        "/observations/roi/wrist_roi_conf",
+                    )
+                }
+                original_before = {
+                    key: root[key][:]
+                    for key in (
+                        "/observations/images/top",
+                        "/observations/images/angle",
+                        "/observations/qpos",
+                        "/action",
+                    )
+                }
+                sim_before = bool(root.attrs["sim"])
+
+            top_detector = SequenceCandidateDetector(
+                [
+                    [make_detection(4, 4, 0.7)],
+                    [make_detection(4, 4, 0.8)],
+                    [make_detection(4, 4, 0.9)],
+                    [make_detection(4, 4, 0.9)],
+                ]
+            )
+            stats = process_episode(
+                episode,
+                episode,
+                top_detector=top_detector,
+                wrist_detector=None,
+                roi_width=4,
+                roi_height=2,
+                alpha=0.7,
+                short_missing=1,
+                long_missing=2,
+                velocity_decay=0.8,
+                top_associator=TopTemporalAssociator(
+                    gate_radius=2,
+                    reacquire_frames=3,
+                    reacquire_radius=2,
+                ),
+                top_only=True,
+            )
+
+            self.assertEqual(set(stats), {"top"})
+            with h5py.File(episode, "r") as root:
+                self.assertFalse(
+                    np.all(
+                        root["/observations/images/top_roi"][:] == 11
+                    )
+                )
+                for key, expected in wrist_before.items():
+                    np.testing.assert_array_equal(
+                        root[key][:],
+                        expected,
+                    )
+                for key, expected in original_before.items():
+                    np.testing.assert_array_equal(
+                        root[key][:],
+                        expected,
+                    )
+                self.assertEqual(bool(root.attrs["sim"]), sim_before)
 
     def test_invalid_episode_does_not_replace_existing_output(self):
         with tempfile.TemporaryDirectory() as tmpdir:

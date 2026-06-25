@@ -523,6 +523,8 @@ def process_episode(
     short_missing,
     long_missing,
     velocity_decay,
+    top_associator=None,
+    top_only=False,
 ):
     source_path = Path(source_path)
     output_path = Path(output_path)
@@ -538,14 +540,26 @@ def process_episode(
         shutil.copy2(source_path, temp_path)
         with h5py.File(temp_path, "r+") as root:
             top = _validate_camera_dataset(root, TOP_CAMERA_KEY)
-            wrist = _validate_camera_dataset(root, WRIST_CAMERA_KEY)
             image_group = root["/observations/images"]
             roi_group = root.require_group("/observations/roi")
             stream_stats = {}
-            for prefix, source, detector in (
-                ("top", top, top_detector),
-                ("wrist", wrist, wrist_detector),
-            ):
+            streams = [
+                (
+                    "top",
+                    top,
+                    top_detector,
+                    top_associator,
+                )
+            ]
+            if not top_only:
+                wrist = _validate_camera_dataset(
+                    root,
+                    WRIST_CAMERA_KEY,
+                )
+                streams.append(
+                    ("wrist", wrist, wrist_detector, None)
+                )
+            for prefix, source, detector, associator in streams:
                 length, height, width, channels = source.shape
                 roi_image = _replace_dataset(
                     image_group,
@@ -602,9 +616,10 @@ def process_episode(
                     tracker,
                     roi_width,
                     roi_height,
+                    associator=associator,
                 )
             root.flush()
-            for prefix, source in (("top", top), ("wrist", wrist)):
+            for prefix, source, _, _ in streams:
                 if (
                     root[f"/observations/images/{prefix}_roi"].shape[0]
                     != source.shape[0]
