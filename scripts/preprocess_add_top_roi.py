@@ -153,6 +153,133 @@ class StableCenterTracker:
         )
 
 
+class TopTemporalAssociator:
+    def __init__(
+        self,
+        gate_radius=120.0,
+        reacquire_frames=3,
+        reacquire_radius=50.0,
+        workspace=(0.05, 0.95, 0.42, 0.98),
+    ):
+        if gate_radius <= 0.0:
+            raise ValueError("gate_radius must be positive")
+        if reacquire_frames < 1:
+            raise ValueError("reacquire_frames must be at least 1")
+        if reacquire_radius <= 0.0:
+            raise ValueError("reacquire_radius must be positive")
+        if len(workspace) != 4:
+            raise ValueError("workspace must contain four bounds")
+        x_min, x_max, y_min, y_max = map(float, workspace)
+        if not (
+            0.0 <= x_min < x_max <= 1.0
+            and 0.0 <= y_min < y_max <= 1.0
+        ):
+            raise ValueError(
+                "workspace bounds must be ordered within [0, 1]"
+            )
+        self.gate_radius = float(gate_radius)
+        self.reacquire_frames = int(reacquire_frames)
+        self.reacquire_radius = float(reacquire_radius)
+        self.workspace = (x_min, x_max, y_min, y_max)
+        self._pending = []
+
+    @property
+    def pending_count(self):
+        return len(self._pending)
+
+    def _clear_pending(self):
+        self._pending.clear()
+
+    def _in_workspace(self, detection, width, height):
+        x_min, x_max, y_min, y_max = self.workspace
+        normalized_x = float(detection.center[0]) / float(width)
+        normalized_y = float(detection.center[1]) / float(height)
+        return (
+            x_min <= normalized_x <= x_max
+            and y_min <= normalized_y <= y_max
+        )
+
+    def _update_pending(self, candidates):
+        if not candidates:
+            self._clear_pending()
+            return None
+
+        if not self._pending:
+            candidate = max(
+                candidates,
+                key=lambda item: item.confidence,
+            )
+            self._pending.append(candidate)
+        else:
+            latest_center = self._pending[-1].center
+            candidate = min(
+                candidates,
+                key=lambda item: float(
+                    np.linalg.norm(item.center - latest_center)
+                ),
+            )
+            distance = float(
+                np.linalg.norm(candidate.center - latest_center)
+            )
+            if distance > self.reacquire_radius:
+                self._pending = [candidate]
+            else:
+                self._pending.append(candidate)
+
+        if len(self._pending) < self.reacquire_frames:
+            return None
+
+        confirmed = Detection(
+            center=np.mean(
+                [item.center for item in self._pending],
+                axis=0,
+            ).astype(np.float32),
+            confidence=float(self._pending[-1].confidence),
+        )
+        self._clear_pending()
+        return confirmed
+
+    def select(self, candidates, tracker, width, height):
+        if width <= 0 or height <= 0:
+            raise ValueError("image dimensions must be positive")
+        workspace_candidates = [
+            candidate
+            for candidate in candidates
+            if self._in_workspace(candidate, width, height)
+        ]
+        if not workspace_candidates:
+            self._clear_pending()
+            return None
+
+        if tracker.has_detected:
+            predicted_center = tracker.center + tracker.velocity
+            near_candidates = []
+            for candidate in workspace_candidates:
+                distance = float(
+                    np.linalg.norm(
+                        candidate.center - predicted_center
+                    )
+                )
+                if distance <= self.gate_radius:
+                    near_candidates.append(
+                        (distance, candidate)
+                    )
+            if near_candidates:
+                self._clear_pending()
+                near_candidates.sort(
+                    key=lambda item: (
+                        item[0],
+                        -item[1].confidence,
+                    )
+                )
+                return near_candidates[0][1]
+            if tracker.missing_count <= tracker.long_missing:
+                self._clear_pending()
+                return None
+
+        return self._update_pending(workspace_candidates)
+
+
 def crop_and_resize_roi(
     image,
     center,

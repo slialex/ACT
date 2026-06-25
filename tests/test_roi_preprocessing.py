@@ -11,6 +11,7 @@ from scripts.preprocess_add_top_roi import (
     STATUS_LOST,
     STATUS_TRACKED,
     StableCenterTracker,
+    TopTemporalAssociator,
     TOP_CAMERA_KEY,
     WRIST_CAMERA_KEY,
     _episode_sort_key,
@@ -235,6 +236,200 @@ class DetectionSelectionTest(unittest.TestCase):
         )
 
         self.assertIsNone(detection)
+
+
+def make_detection(x, y, confidence=0.8):
+    return Detection(
+        np.array([x, y], dtype=np.float32),
+        confidence,
+    )
+
+
+def make_tracker_with_detection(
+    x=260.0,
+    y=360.0,
+    long_missing=2,
+):
+    tracker = StableCenterTracker(0.7, 1, long_missing, 0.8)
+    tracker.update([x, y], 0.9, 640, 480)
+    return tracker
+
+
+class TopTemporalAssociatorTest(unittest.TestCase):
+    def test_rejects_candidate_outside_workspace(self):
+        associator = TopTemporalAssociator()
+        tracker = StableCenterTracker(0.7, 1, 2, 0.8)
+
+        accepted = associator.select(
+            [make_detection(300, 100)],
+            tracker,
+            640,
+            480,
+        )
+
+        self.assertIsNone(accepted)
+
+    def test_accepts_nearest_candidate_inside_gate(self):
+        associator = TopTemporalAssociator(gate_radius=120)
+        tracker = make_tracker_with_detection()
+
+        accepted = associator.select(
+            [
+                make_detection(350, 360, 0.95),
+                make_detection(270, 360, 0.6),
+            ],
+            tracker,
+            640,
+            480,
+        )
+
+        np.testing.assert_allclose(
+            accepted.center,
+            [270.0, 360.0],
+        )
+
+    def test_uninitialized_tracker_requires_three_consistent_frames(self):
+        associator = TopTemporalAssociator(reacquire_frames=3)
+        tracker = StableCenterTracker(0.7, 1, 2, 0.8)
+
+        first = associator.select(
+            [make_detection(260, 360)],
+            tracker,
+            640,
+            480,
+        )
+        second = associator.select(
+            [make_detection(265, 355)],
+            tracker,
+            640,
+            480,
+        )
+        third = associator.select(
+            [make_detection(255, 365, 0.7)],
+            tracker,
+            640,
+            480,
+        )
+
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        np.testing.assert_allclose(
+            third.center,
+            [260.0, 360.0],
+        )
+        self.assertAlmostEqual(third.confidence, 0.7)
+
+    def test_single_far_candidate_does_not_reacquire(self):
+        associator = TopTemporalAssociator(reacquire_frames=3)
+        tracker = make_tracker_with_detection()
+        for _ in range(3):
+            tracker.update(None, 0.0, 640, 480)
+
+        accepted = associator.select(
+            [make_detection(450, 350)],
+            tracker,
+            640,
+            480,
+        )
+
+        self.assertIsNone(accepted)
+
+    def test_three_consistent_far_candidates_reacquire(self):
+        associator = TopTemporalAssociator(
+            gate_radius=120,
+            reacquire_frames=3,
+            reacquire_radius=50,
+        )
+        tracker = make_tracker_with_detection()
+        for _ in range(3):
+            tracker.update(None, 0.0, 640, 480)
+
+        first = associator.select(
+            [make_detection(450, 350)],
+            tracker,
+            640,
+            480,
+        )
+        second = associator.select(
+            [make_detection(460, 355)],
+            tracker,
+            640,
+            480,
+        )
+        third = associator.select(
+            [make_detection(455, 345, 0.7)],
+            tracker,
+            640,
+            480,
+        )
+
+        self.assertIsNone(first)
+        self.assertIsNone(second)
+        np.testing.assert_allclose(
+            third.center,
+            [455.0, 350.0],
+        )
+
+    def test_inconsistent_pending_candidate_restarts_count(self):
+        associator = TopTemporalAssociator(
+            reacquire_frames=3,
+            reacquire_radius=50,
+        )
+        tracker = make_tracker_with_detection()
+        for _ in range(3):
+            tracker.update(None, 0.0, 640, 480)
+
+        associator.select(
+            [make_detection(450, 350)],
+            tracker,
+            640,
+            480,
+        )
+        associator.select(
+            [make_detection(580, 350)],
+            tracker,
+            640,
+            480,
+        )
+        accepted = associator.select(
+            [make_detection(585, 350)],
+            tracker,
+            640,
+            480,
+        )
+
+        self.assertIsNone(accepted)
+
+    def test_near_candidate_clears_pending_and_takes_priority(self):
+        associator = TopTemporalAssociator(
+            gate_radius=120,
+            reacquire_frames=3,
+        )
+        tracker = make_tracker_with_detection()
+        for _ in range(3):
+            tracker.update(None, 0.0, 640, 480)
+        associator.select(
+            [make_detection(450, 350)],
+            tracker,
+            640,
+            480,
+        )
+
+        accepted = associator.select(
+            [
+                make_detection(455, 350, 0.95),
+                make_detection(270, 360, 0.5),
+            ],
+            tracker,
+            640,
+            480,
+        )
+
+        np.testing.assert_allclose(
+            accepted.center,
+            [270.0, 360.0],
+        )
+        self.assertEqual(associator.pending_count, 0)
 
 
 class SequenceDetector:
