@@ -458,6 +458,7 @@ def _process_camera_stream(
     tracker,
     roi_width,
     roi_height,
+    associator=None,
 ):
     counts = np.zeros(3, dtype=np.int64)
     detected_confidences = []
@@ -465,7 +466,16 @@ def _process_camera_stream(
     for index in range(source.shape[0]):
         image = source[index]
         try:
-            detection = detector.detect(image)
+            if associator is None:
+                detection = detector.detect(image)
+            else:
+                candidates = detector.detect_all(image)
+                detection = associator.select(
+                    candidates,
+                    tracker,
+                    width,
+                    height,
+                )
         except Exception as exc:
             print(f"[WARN] detector failed at frame {index}: {exc}")
             detection = None

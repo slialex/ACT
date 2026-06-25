@@ -15,6 +15,7 @@ from scripts.preprocess_add_top_roi import (
     TOP_CAMERA_KEY,
     WRIST_CAMERA_KEY,
     _episode_sort_key,
+    _process_camera_stream,
     crop_and_resize_roi,
     parse_args,
     process_episode,
@@ -438,6 +439,86 @@ class SequenceDetector:
 
     def detect(self, image):
         return next(self.detections)
+
+
+class SequenceCandidateDetector:
+    def __init__(self, detections):
+        self.detections = iter(detections)
+
+    def detect_all(self, image):
+        return next(self.detections)
+
+
+class CameraStreamGatingTest(unittest.TestCase):
+    def test_pending_and_reacquisition_statuses_follow_gate(self):
+        frames = 9
+        source = np.zeros((frames, 48, 64, 3), dtype=np.uint8)
+        roi = np.zeros_like(source)
+        state = np.zeros((frames, 8), dtype=np.float32)
+        center = np.zeros((frames, 2), dtype=np.float32)
+        status = np.zeros(frames, dtype=np.uint8)
+        confidence = np.zeros(frames, dtype=np.float32)
+        detector = SequenceCandidateDetector(
+            [
+                [make_detection(26, 36, 0.6)],
+                [make_detection(27, 36, 0.7)],
+                [make_detection(28, 36, 0.8)],
+                [make_detection(30, 10, 0.95)],
+                [],
+                [],
+                [make_detection(50, 35, 0.6)],
+                [make_detection(51, 35, 0.7)],
+                [make_detection(52, 35, 0.8)],
+            ]
+        )
+        tracker = StableCenterTracker(0.7, 1, 2, 0.8)
+        associator = TopTemporalAssociator(
+            gate_radius=12,
+            reacquire_frames=3,
+            reacquire_radius=5,
+        )
+
+        _process_camera_stream(
+            source,
+            roi,
+            state,
+            center,
+            status,
+            confidence,
+            detector,
+            tracker,
+            roi_width=32,
+            roi_height=24,
+            associator=associator,
+        )
+
+        np.testing.assert_array_equal(
+            status,
+            [
+                STATUS_LOST,
+                STATUS_LOST,
+                STATUS_DETECTED,
+                STATUS_TRACKED,
+                STATUS_TRACKED,
+                STATUS_LOST,
+                STATUS_LOST,
+                STATUS_LOST,
+                STATUS_DETECTED,
+            ],
+        )
+        np.testing.assert_allclose(
+            confidence,
+            [0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.8],
+        )
+        np.testing.assert_allclose(
+            center[2],
+            [27.0, 36.0],
+        )
+        np.testing.assert_allclose(
+            center[8],
+            [43.8, 35.3],
+            atol=1e-5,
+        )
 
 
 class HDF5EpisodeProcessingTest(unittest.TestCase):
