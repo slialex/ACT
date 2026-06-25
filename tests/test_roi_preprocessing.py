@@ -18,6 +18,7 @@ from scripts.preprocess_add_top_roi import (
     parse_args,
     process_episode,
     select_best_detection,
+    select_detections,
     validate_run_paths,
 )
 
@@ -161,6 +162,46 @@ class ROICropTest(unittest.TestCase):
 
 
 class DetectionSelectionTest(unittest.TestCase):
+    def test_returns_every_valid_class_zero_detection(self):
+        detections = select_detections(
+            boxes=np.array(
+                [
+                    [10, 20, 30, 40],
+                    [100, 120, 140, 180],
+                    [200, 220, 260, 280],
+                ],
+                dtype=np.float32,
+            ),
+            confidences=np.array(
+                [0.8, 0.95, 0.7],
+                dtype=np.float32,
+            ),
+            classes=np.array([0, 1, 0], dtype=np.float32),
+            class_id=0,
+            confidence_threshold=0.25,
+        )
+
+        self.assertEqual(len(detections), 2)
+        np.testing.assert_allclose(
+            detections[0].center,
+            [20.0, 30.0],
+        )
+        np.testing.assert_allclose(
+            detections[1].center,
+            [230.0, 250.0],
+        )
+
+    def test_candidate_extraction_filters_low_confidence(self):
+        detections = select_detections(
+            boxes=np.array([[0, 0, 10, 10]], dtype=np.float32),
+            confidences=np.array([0.2], dtype=np.float32),
+            classes=np.array([0], dtype=np.float32),
+            class_id=0,
+            confidence_threshold=0.25,
+        )
+
+        self.assertEqual(detections, [])
+
     def test_selects_highest_confidence_class_zero_box(self):
         boxes = np.array(
             [

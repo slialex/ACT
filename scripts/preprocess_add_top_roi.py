@@ -200,7 +200,7 @@ def crop_and_resize_roi(
     return resized.astype(np.uint8, copy=False)
 
 
-def select_best_detection(
+def select_detections(
     boxes,
     confidences,
     classes,
@@ -215,21 +215,46 @@ def select_best_detection(
             "boxes, confidences, and classes must have matching lengths"
         )
 
-    valid = np.where(
-        (classes.astype(np.int64) == int(class_id))
-        & (confidences >= float(confidence_threshold))
-    )[0]
-    if len(valid) == 0:
-        return None
-    index = valid[np.argmax(confidences[valid])]
-    x0, y0, x1, y1 = boxes[index]
-    return Detection(
-        center=np.array(
-            [(x0 + x1) / 2.0, (y0 + y1) / 2.0],
-            dtype=np.float32,
-        ),
-        confidence=float(confidences[index]),
+    detections = []
+    for box, confidence, class_value in zip(
+        boxes,
+        confidences,
+        classes,
+    ):
+        if int(class_value) != int(class_id):
+            continue
+        if float(confidence) < float(confidence_threshold):
+            continue
+        x0, y0, x1, y1 = box
+        detections.append(
+            Detection(
+                center=np.array(
+                    [(x0 + x1) / 2.0, (y0 + y1) / 2.0],
+                    dtype=np.float32,
+                ),
+                confidence=float(confidence),
+            )
+        )
+    return detections
+
+
+def select_best_detection(
+    boxes,
+    confidences,
+    classes,
+    class_id=0,
+    confidence_threshold=0.25,
+):
+    detections = select_detections(
+        boxes,
+        confidences,
+        classes,
+        class_id=class_id,
+        confidence_threshold=confidence_threshold,
     )
+    if not detections:
+        return None
+    return max(detections, key=lambda item: item.confidence)
 
 
 class YoloSampleDetector:
@@ -240,7 +265,7 @@ class YoloSampleDetector:
         self.confidence_threshold = float(confidence_threshold)
         self.class_id = int(class_id)
 
-    def detect(self, image):
+    def detect_all(self, image):
         results = self.model.predict(
             image,
             classes=[self.class_id],
@@ -252,15 +277,21 @@ class YoloSampleDetector:
             or results[0].boxes is None
             or len(results[0].boxes) == 0
         ):
-            return None
+            return []
         boxes = results[0].boxes
-        return select_best_detection(
+        return select_detections(
             boxes.xyxy.detach().cpu().numpy(),
             boxes.conf.detach().cpu().numpy(),
             boxes.cls.detach().cpu().numpy(),
             class_id=self.class_id,
             confidence_threshold=self.confidence_threshold,
         )
+
+    def detect(self, image):
+        detections = self.detect_all(image)
+        if not detections:
+            return None
+        return max(detections, key=lambda item: item.confidence)
 
 
 def _replace_dataset(group, name, shape, dtype, **kwargs):
