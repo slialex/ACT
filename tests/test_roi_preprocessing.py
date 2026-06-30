@@ -98,6 +98,26 @@ class StableCenterTrackerTest(unittest.TestCase):
         np.testing.assert_allclose(next_missing.center, [639.0, 100.0])
         np.testing.assert_allclose(next_missing.velocity, [0.0, 0.0])
 
+    def test_optional_center_bounds_clamp_missing_prediction(self):
+        tracker = StableCenterTracker(
+            1.0,
+            1,
+            2,
+            0.8,
+            center_bounds=(0.05, 0.95, 0.42, 0.98),
+        )
+        tracker.update([210.0, 220.0], 0.9, 640, 480)
+        tracker.update([210.0, 205.0], 0.9, 640, 480)
+
+        missing = tracker.update(None, 0.0, 640, 480)
+
+        np.testing.assert_allclose(
+            missing.center,
+            [210.0, 201.6],
+            atol=1e-5,
+        )
+        self.assertEqual(missing.status, STATUS_TRACKED)
+
 
 class ROICropTest(unittest.TestCase):
     def test_center_crop_resizes_to_source_shape(self):
@@ -448,7 +468,10 @@ class SequenceCandidateDetector:
         self.detections = iter(detections)
 
     def detect_all(self, image):
-        return next(self.detections)
+        result = next(self.detections)
+        if isinstance(result, Exception):
+            raise result
+        return result
 
 
 class CameraStreamGatingTest(unittest.TestCase):
@@ -538,6 +561,53 @@ class CameraStreamGatingTest(unittest.TestCase):
             [51.0, 35.0],
         )
 
+    def test_detector_exception_breaks_pending_confirmation(self):
+        frames = 5
+        source = np.zeros((frames, 48, 64, 3), dtype=np.uint8)
+        roi = np.zeros_like(source)
+        state = np.zeros((frames, 8), dtype=np.float32)
+        center = np.zeros((frames, 2), dtype=np.float32)
+        status = np.zeros(frames, dtype=np.uint8)
+        confidence = np.zeros(frames, dtype=np.float32)
+        detector = SequenceCandidateDetector(
+            [
+                [make_detection(26, 36, 0.6)],
+                RuntimeError("detector unavailable"),
+                [make_detection(26, 36, 0.7)],
+                [make_detection(26, 36, 0.8)],
+                [make_detection(26, 36, 0.9)],
+            ]
+        )
+
+        _process_camera_stream(
+            source,
+            roi,
+            state,
+            center,
+            status,
+            confidence,
+            detector,
+            StableCenterTracker(0.7, 1, 2, 0.8),
+            roi_width=32,
+            roi_height=24,
+            associator=TopTemporalAssociator(
+                gate_radius=12,
+                reacquire_frames=3,
+                reacquire_radius=5,
+            ),
+        )
+
+        np.testing.assert_array_equal(
+            status,
+            [
+                STATUS_LOST,
+                STATUS_LOST,
+                STATUS_LOST,
+                STATUS_LOST,
+                STATUS_DETECTED,
+            ],
+        )
+
 
 class HDF5EpisodeProcessingTest(unittest.TestCase):
     def _write_episode(self, path, frames=4, angle_frames=None):
@@ -567,8 +637,8 @@ class HDF5EpisodeProcessingTest(unittest.TestCase):
     def _add_existing_roi(self, path):
         with h5py.File(path, "r+") as root:
             images = root["/observations/images"]
-            top_length, height, width, channels = images["angle"].shape
-            wrist_length = images["top"].shape[0]
+            top_length, height, width, channels = images["top"].shape
+            wrist_length = images["angle"].shape[0]
             images.create_dataset(
                 "top_roi",
                 data=np.full(
@@ -645,12 +715,12 @@ class HDF5EpisodeProcessingTest(unittest.TestCase):
                 )
                 self.assertTrue(
                     np.all(
-                        root["/observations/images/top_roi"][1] == 20
+                        root["/observations/images/top_roi"][1] == 10
                     )
                 )
                 self.assertTrue(
                     np.all(
-                        root["/observations/images/wrist_roi"][1] == 10
+                        root["/observations/images/wrist_roi"][1] == 20
                     )
                 )
                 self.assertEqual(
@@ -689,8 +759,8 @@ class HDF5EpisodeProcessingTest(unittest.TestCase):
             process_episode(
                 source,
                 output,
-                top_detector=SequenceDetector(detections_3),
-                wrist_detector=SequenceDetector(detections_4),
+                top_detector=SequenceDetector(detections_4),
+                wrist_detector=SequenceDetector(detections_3),
                 roi_width=4,
                 roi_height=2,
                 alpha=0.7,
@@ -702,19 +772,19 @@ class HDF5EpisodeProcessingTest(unittest.TestCase):
             with h5py.File(output, "r") as root:
                 self.assertEqual(
                     root["/observations/images/top_roi"].shape[0],
-                    3,
-                )
-                self.assertEqual(
-                    root["/observations/images/wrist_roi"].shape[0],
                     4,
                 )
                 self.assertEqual(
+                    root["/observations/images/wrist_roi"].shape[0],
+                    3,
+                )
+                self.assertEqual(
                     root["/observations/roi/top_roi_state"].shape,
-                    (3, 8),
+                    (4, 8),
                 )
                 self.assertEqual(
                     root["/observations/roi/wrist_roi_state"].shape,
-                    (4, 8),
+                    (3, 8),
                 )
 
     def test_top_only_processing_preserves_wrist_and_original_data(self):
@@ -878,11 +948,11 @@ class DatasetCameraMappingTest(unittest.TestCase):
     def test_physical_camera_models_use_dataset_specific_keys(self):
         self.assertEqual(
             TOP_CAMERA_KEY,
-            "/observations/images/angle",
+            "/observations/images/top",
         )
         self.assertEqual(
             WRIST_CAMERA_KEY,
-            "/observations/images/top",
+            "/observations/images/angle",
         )
 
     def test_episode_sort_key_has_one_comparable_type(self):

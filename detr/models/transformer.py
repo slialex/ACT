@@ -46,7 +46,15 @@ class Transformer(nn.Module):
             if p.dim() > 1:
                 nn.init.xavier_uniform_(p)
 
-    def forward(self, src, mask, query_embed, pos_embed, latent_input=None, proprio_input=None, additional_pos_embed=None):
+    def forward(
+        self,
+        src,
+        mask,
+        query_embed,
+        pos_embed,
+        conditioning_inputs=None,
+        additional_pos_embed=None,
+    ):
         # TODO flatten only when input has H and W
         if len(src.shape) == 4: # has H and W
             # flatten NxCxHxW to HWxNxC
@@ -56,10 +64,14 @@ class Transformer(nn.Module):
             query_embed = query_embed.unsqueeze(1).repeat(1, bs, 1)
             # mask = mask.flatten(1)
 
-            additional_pos_embed = additional_pos_embed.unsqueeze(1).repeat(1, bs, 1) # seq, bs, dim
-            pos_embed = torch.cat([additional_pos_embed, pos_embed], axis=0)
+            if conditioning_inputs is None:
+                raise ValueError("conditioning_inputs are required for image observations")
+            if len(conditioning_inputs) != additional_pos_embed.shape[0]:
+                raise ValueError("conditioning inputs and position embeddings must match")
 
-            addition_input = torch.stack([latent_input, proprio_input], axis=0)
+            additional_pos_embed = additional_pos_embed.unsqueeze(1).repeat(1, bs, 1)
+            pos_embed = torch.cat([additional_pos_embed, pos_embed], axis=0)
+            addition_input = torch.stack(conditioning_inputs, axis=0)
             src = torch.cat([addition_input, src], axis=0)
         else:
             assert len(src.shape) == 3

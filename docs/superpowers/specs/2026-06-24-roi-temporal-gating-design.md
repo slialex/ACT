@@ -58,6 +58,7 @@ associator 首先拒绝中心位于 top 有效工作区外的候选，再执行�
 
 - 接受可信 detection 后执行 prediction-aware EMA。
 - detection 为 `None` 时执行速度预测、衰减和 lost 冻结。
+- top tracker 的中心始终 clamp 在与 associator 相同的有效工作区内，防止 missing-frame 速度预测漂出工作区；wrist tracker 仍使用完整图像边界。
 - 生成 center、velocity、status 和 8D `roi_state`。
 
 ## State Machine
@@ -73,6 +74,7 @@ tracker 尚未建立可靠目标时：
 5. 第三帧以三个中心的平均值作为首次检测中心，置信度使用第三帧候选值。
 
 若候选中断、离开工作区或与 pending 中心相差超过 50 px，清空并重新开始计数。
+YOLO 推理异常与空候选帧语义相同，也会中断 pending 连续确认。
 
 ### Tracking And Short Missing
 
@@ -94,7 +96,8 @@ tracker 已有可靠目标，且 `missing_count <= long_missing` 时：
 2. 其他工作区内候选可进入 pending reacquisition。
 3. pending 候选连续 3 帧中心相差不超过 50 px 后确认。
 4. 确认中心使用三帧中心平均值。
-5. 确认前继续向 tracker 传入 `None`，保持旧 ROI 冻结。
+5. 确认后将其视为一条新轨迹：直接采用确认中心并把 velocity 清零，不对旧冻结中心和新中心之间的位移做 EMA 或速度估计。
+6. 确认前继续向 tracker 传入 `None`，保持旧 ROI 冻结。
 
 如果同一帧有多个远距离候选，选择与 pending 中心最近者；没有 pending 时选择 confidence 最高者。
 
@@ -102,6 +105,7 @@ tracker 已有可靠目标，且 `missing_count <= long_missing` 时：
 
 - 只有通过关联门控并实际送入 tracker 的 detection 才标记为 `detected`。
 - pending 的前两帧不算 detected，仍按照 tracker 当前阶段标记为 tracked 或 lost。
+- 首次确认和 long-lost 重捕获会重置 tracker 中心与速度，避免跨区域位移在下一次漏检时被错误外推。
 - 被工作区或距离门控拒绝的 YOLO 框不写入 `top_roi_conf`。
 - `roi_state` 仍为：
 

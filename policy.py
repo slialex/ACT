@@ -14,9 +14,24 @@ class ACTPolicy(nn.Module):
         self.model = model # CVAE decoder
         self.optimizer = optimizer
         self.kl_weight = args_override['kl_weight']
-        print(f'KL Weight {self.kl_weight}')
+        self.force_aux_weight = float(args_override.get('force_aux_weight', 0.0))
+        self.contact_aux_weight = float(args_override.get('contact_aux_weight', 0.0))
+        print(
+            f'KL Weight {self.kl_weight}, '
+            f'Force Aux Weight {self.force_aux_weight}, '
+            f'Contact Aux Weight {self.contact_aux_weight}'
+        )
 
-    def __call__(self, qpos, image, actions=None, is_pad=None):
+    def __call__(
+        self,
+        qpos,
+        image,
+        actions=None,
+        is_pad=None,
+        roi_state=None,
+        force_targets=None,
+        contact_targets=None,
+    ):
         env_state = None
         normalize = transforms.Normalize(mean=[0.485, 0.456, 0.406],
                                          std=[0.229, 0.224, 0.225])
@@ -24,8 +39,17 @@ class ACTPolicy(nn.Module):
         if actions is not None: # training time
             actions = actions[:, :self.model.num_queries]
             is_pad = is_pad[:, :self.model.num_queries]
+            if force_targets is not None:
+                force_targets = force_targets[:, :self.model.num_queries]
+            if contact_targets is not None:
+                contact_targets = contact_targets[:, :self.model.num_queries]
 
-            a_hat, is_pad_hat, (mu, logvar) = self.model(qpos, image, env_state, actions, is_pad)
+            model_outputs = self.model(
+                qpos, image, env_state, actions, is_pad, roi_state=roi_state
+            )
+            a_hat, is_pad_hat, (mu, logvar) = model_outputs[:3]
+            force_hat = model_outputs[3] if len(model_outputs) > 3 else None
+            contact_hat = model_outputs[4] if len(model_outputs) > 4 else None
             total_kld, dim_wise_kld, mean_kld = kl_divergence(mu, logvar)
             loss_dict = dict()
             all_l1 = F.l1_loss(actions, a_hat, reduction='none')
@@ -33,9 +57,27 @@ class ACTPolicy(nn.Module):
             loss_dict['l1'] = l1
             loss_dict['kl'] = total_kld[0]
             loss_dict['loss'] = loss_dict['l1'] + loss_dict['kl'] * self.kl_weight
+            valid_mask = ~is_pad.unsqueeze(-1)
+            if force_hat is not None and force_targets is not None:
+                force_loss = F.mse_loss(force_hat, force_targets, reduction='none')
+                force_loss = (force_loss * valid_mask).mean()
+                loss_dict['force'] = force_loss
+                loss_dict['loss'] = loss_dict['loss'] + force_loss * self.force_aux_weight
+            if contact_hat is not None and contact_targets is not None:
+                contact_loss = F.binary_cross_entropy_with_logits(
+                    contact_hat,
+                    contact_targets,
+                    reduction='none',
+                )
+                contact_loss = (contact_loss * valid_mask).mean()
+                loss_dict['contact'] = contact_loss
+                loss_dict['loss'] = loss_dict['loss'] + contact_loss * self.contact_aux_weight
             return loss_dict
         else: # inference time
-            a_hat, _, (_, _) = self.model(qpos, image, env_state) # no action, sample from prior
+            model_outputs = self.model(
+                qpos, image, env_state, roi_state=roi_state
+            )
+            a_hat = model_outputs[0]
             return a_hat
 
     def configure_optimizers(self):

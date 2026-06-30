@@ -363,4 +363,3 @@ Expected: all tests pass.
 - [ ] **Step 6: Update documentation and commit**
 
 Record before/after metrics, full log result, structural scan, and whether ACT loader work is unblocked.
-

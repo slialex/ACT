@@ -14,10 +14,9 @@ import numpy as np
 STATUS_DETECTED = 0
 STATUS_TRACKED = 1
 STATUS_LOST = 2
-# This dataset's historical HDF5 labels are physically swapped:
-# angle contains the overhead/top view, while top contains the wrist view.
-TOP_CAMERA_KEY = "/observations/images/angle"
-WRIST_CAMERA_KEY = "/observations/images/top"
+# Camera keys now match physical views after the 2026-06-29 top/angle migration.
+TOP_CAMERA_KEY = "/observations/images/top"
+WRIST_CAMERA_KEY = "/observations/images/angle"
 TOP_YOLO_MODEL = Path(
     "/home/franka3/Projects/Yolo/runs/detect/"
     "top_finetune_1/weights/best.pt"
@@ -46,7 +45,14 @@ class Detection:
 
 
 class StableCenterTracker:
-    def __init__(self, alpha, short_missing, long_missing, velocity_decay):
+    def __init__(
+        self,
+        alpha,
+        short_missing,
+        long_missing,
+        velocity_decay,
+        center_bounds=None,
+    ):
         if not 0.0 <= alpha <= 1.0:
             raise ValueError("alpha must be in [0, 1]")
         if short_missing < 0 or long_missing < short_missing:
@@ -57,17 +63,48 @@ class StableCenterTracker:
         self.short_missing = int(short_missing)
         self.long_missing = int(long_missing)
         self.velocity_decay = float(velocity_decay)
+        if center_bounds is not None:
+            if len(center_bounds) != 4:
+                raise ValueError(
+                    "center_bounds must contain four bounds"
+                )
+            x_min, x_max, y_min, y_max = map(
+                float,
+                center_bounds,
+            )
+            if not (
+                0.0 <= x_min < x_max <= 1.0
+                and 0.0 <= y_min < y_max <= 1.0
+            ):
+                raise ValueError(
+                    "center_bounds must be ordered within [0, 1]"
+                )
+            self.center_bounds = (
+                x_min,
+                x_max,
+                y_min,
+                y_max,
+            )
+        else:
+            self.center_bounds = None
         self.center = None
         self.velocity = np.zeros(2, dtype=np.float32)
         self.missing_count = 0
         self.has_detected = False
 
-    @staticmethod
-    def _clamp(center, width, height):
+    def _clamp(self, center, width, height):
+        if self.center_bounds is None:
+            x_min, x_max = 0.0, float(width - 1)
+            y_min, y_max = 0.0, float(height - 1)
+        else:
+            x_min = self.center_bounds[0] * width
+            x_max = self.center_bounds[1] * width
+            y_min = self.center_bounds[2] * height
+            y_max = self.center_bounds[3] * height
         return np.array(
             [
-                np.clip(center[0], 0.0, float(width - 1)),
-                np.clip(center[1], 0.0, float(height - 1)),
+                np.clip(center[0], x_min, x_max),
+                np.clip(center[1], y_min, y_max),
             ],
             dtype=np.float32,
         )
@@ -494,6 +531,13 @@ def _process_camera_stream(
                 )
         except Exception as exc:
             print(f"[WARN] detector failed at frame {index}: {exc}")
+            if associator is not None:
+                associator.select(
+                    [],
+                    tracker,
+                    width,
+                    height,
+                )
             detection = None
         output = tracker.update(
             None if detection is None else detection.center,
@@ -625,6 +669,11 @@ def process_episode(
                     short_missing,
                     long_missing,
                     velocity_decay,
+                    center_bounds=(
+                        None
+                        if associator is None
+                        else associator.workspace
+                    ),
                 )
                 stream_stats[prefix] = _process_camera_stream(
                     source,

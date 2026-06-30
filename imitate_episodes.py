@@ -4,6 +4,7 @@ import numpy as np
 import os
 import pickle
 import argparse
+import json
 import matplotlib.pyplot as plt
 from copy import deepcopy
 from tqdm import tqdm
@@ -11,7 +12,7 @@ from einops import rearrange
 
 from constants import DT
 from constants import PUPPET_GRIPPER_JOINT_OPEN
-from utils import load_data # data functions
+from utils import load_data, STATE_DIMS, normalize_state_keys # data functions
 from utils import sample_box_pose, sample_insertion_pose # robot functions
 from utils import compute_dict_mean, set_seed, detach_dict # helper functions
 from policy import ACTPolicy, CNNMLPPolicy
@@ -47,10 +48,31 @@ def main(args):
     num_episodes = task_config['num_episodes']
     episode_len = task_config['episode_len']
     camera_names = task_config['camera_names']
+    qpos_dim = task_config.get('qpos_dim', 10)
+    action_dim = task_config.get('action_dim', qpos_dim)
+    roi_state_key = task_config.get('roi_state_key')
+    roi_state_dim = task_config.get('roi_state_dim', 0)
+    state_keys = normalize_state_keys(task_config.get('state_keys'))
+    force_config = task_config.get('force_config')
+    if state_keys and 'qpos_dim' not in task_config:
+        qpos_dim = sum(STATE_DIMS[key] for key in state_keys)
+    state_token_dims = task_config.get(
+        'state_token_dims',
+        [STATE_DIMS[key] for key in state_keys] if state_keys else None,
+    )
+    camera_backbone_ids = task_config.get(
+        'camera_backbone_ids', list(range(len(camera_names)))
+    )
+    split_seed = task_config.get('split_seed', 0)
+    split_path = task_config.get('split_path')
+    episode_limit = args.get('episode_limit')
+    if episode_limit is not None:
+        if episode_limit < 2:
+            raise ValueError("episode_limit must be at least 2")
+        num_episodes = min(num_episodes, episode_limit)
+        split_path = None
 
     # fixed parameters
-    state_dim = 10
-    # state_dim = 8 
     lr_backbone = 1e-5
     backbone = 'resnet18'
     if policy_class == 'ACT':
@@ -68,6 +90,16 @@ def main(args):
                          'dec_layers': dec_layers,
                          'nheads': nheads,
                          'camera_names': camera_names,
+                         'camera_backbone_ids': camera_backbone_ids,
+                         'qpos_dim': qpos_dim,
+                         'action_dim': action_dim,
+                         'roi_state_dim': roi_state_dim,
+                         'state_keys': state_keys,
+                         'state_token_dims': state_token_dims,
+                         'force_aux_weight': task_config.get('force_aux_weight', 0.0),
+                         'force_aux_dim': task_config.get('force_aux_dim', 0),
+                         'contact_aux_weight': task_config.get('contact_aux_weight', 0.0),
+                         'contact_aux_dim': task_config.get('contact_aux_dim', 0),
                          }
     elif policy_class == 'CNNMLP':
         policy_config = {'lr': args['lr'], 'lr_backbone': lr_backbone, 'backbone' : backbone, 'num_queries': 1,
@@ -79,7 +111,7 @@ def main(args):
         'num_epochs': num_epochs,
         'ckpt_dir': ckpt_dir,
         'episode_len': episode_len,
-        'state_dim': state_dim,
+        'state_dim': action_dim,
         'lr': args['lr'],
         'policy_class': policy_class,
         'onscreen_render': onscreen_render,
@@ -88,6 +120,10 @@ def main(args):
         'seed': args['seed'],
         'temporal_agg': args['temporal_agg'],
         'camera_names': camera_names,
+        'roi_state_key': roi_state_key,
+        'state_keys': state_keys,
+        'force_config': force_config,
+        'resume_from': args.get('resume_from'),
         'real_robot': not is_sim
     }
 
@@ -103,7 +139,18 @@ def main(args):
         print()
         exit()
 
-    train_dataloader, val_dataloader, stats, _ = load_data(dataset_dir, num_episodes, camera_names, batch_size_train, batch_size_val)
+    train_dataloader, val_dataloader, stats, _ = load_data(
+        dataset_dir,
+        num_episodes,
+        camera_names,
+        batch_size_train,
+        batch_size_val,
+        roi_state_key=roi_state_key,
+        state_keys=state_keys,
+        force_config=force_config,
+        split_seed=split_seed,
+        split_path=split_path,
+    )
 
     # save dataset stats
     if not os.path.isdir(ckpt_dir):
@@ -118,7 +165,12 @@ def main(args):
 
     # save best checkpoint
     ckpt_path = os.path.join(ckpt_dir, f'policy_best.ckpt')
-    torch.save(best_state_dict, ckpt_path)
+    if best_state_dict is not None:
+        torch.save(best_state_dict, ckpt_path)
+    elif not os.path.exists(ckpt_path):
+        epoch_ckpt_path = os.path.join(ckpt_dir, f'policy_epoch_{best_epoch}_seed_{args["seed"]}.ckpt')
+        if os.path.exists(epoch_ckpt_path):
+            torch.save(torch.load(epoch_ckpt_path), ckpt_path)
     print(f'Best ckpt, val loss {min_val_loss:.6f} @ epoch{best_epoch}')
 
 
@@ -328,9 +380,49 @@ def eval_bc(config, ckpt_name, save_episode=True):
 
 
 def forward_pass(data, policy):
-    image_data, qpos_data, action_data, is_pad = data
-    image_data, qpos_data, action_data, is_pad = image_data.cuda(), qpos_data.cuda(), action_data.cuda(), is_pad.cuda()
-    return policy(qpos_data, image_data, action_data, is_pad) # TODO remove None
+    if len(data) == 4:
+        image_data, qpos_data, action_data, is_pad = data
+        roi_state_data = None
+        force_targets = None
+        contact_targets = None
+    elif len(data) == 5:
+        image_data, qpos_data, roi_state_data, action_data, is_pad = data
+        roi_state_data = roi_state_data.cuda()
+        force_targets = None
+        contact_targets = None
+    elif len(data) == 6:
+        image_data, qpos_data, action_data, is_pad, force_targets, contact_targets = data
+        roi_state_data = None
+        force_targets = force_targets.cuda()
+        contact_targets = contact_targets.cuda()
+    elif len(data) == 7:
+        (
+            image_data,
+            qpos_data,
+            roi_state_data,
+            action_data,
+            is_pad,
+            force_targets,
+            contact_targets,
+        ) = data
+        roi_state_data = roi_state_data.cuda()
+        force_targets = force_targets.cuda()
+        contact_targets = contact_targets.cuda()
+    else:
+        raise ValueError(f"unexpected batch length: {len(data)}")
+    image_data = image_data.cuda()
+    qpos_data = qpos_data.cuda()
+    action_data = action_data.cuda()
+    is_pad = is_pad.cuda()
+    return policy(
+        qpos_data,
+        image_data,
+        actions=action_data,
+        is_pad=is_pad,
+        roi_state=roi_state_data,
+        force_targets=force_targets,
+        contact_targets=contact_targets,
+    )
 
 
 def train_bc(train_dataloader, val_dataloader, config):
@@ -339,23 +431,38 @@ def train_bc(train_dataloader, val_dataloader, config):
     seed = config['seed']
     policy_class = config['policy_class']
     policy_config = config['policy_config']
+    resume_from = config.get('resume_from')
 
     set_seed(seed)
 
     policy = make_policy(policy_class, policy_config)
-    ckpt_name = "policy_last.ckpt"
-    ckpt_path = os.path.join(ckpt_dir, ckpt_name)
-    if (os.path.exists(ckpt_path)):
-        loading_status = policy.load_state_dict(torch.load(ckpt_path))
+    if resume_from:
+        loading_status = policy.load_state_dict(torch.load(resume_from))
         print(loading_status)
+        print(f'Resumed from: {resume_from}')
     policy.cuda()
     optimizer = make_optimizer(policy_class, policy)
 
+    history_path = os.path.join(ckpt_dir, 'history.jsonl')
+    resume_metadata = get_resume_metadata(ckpt_dir) if resume_from else {
+        'start_epoch': 0,
+        'best_epoch': None,
+        'min_val_loss': np.inf,
+    }
+    start_epoch = resume_metadata['start_epoch']
+    if start_epoch >= num_epochs:
+        raise ValueError(
+            f"Training target num_epochs={num_epochs} is not greater than "
+            f"existing history start_epoch={start_epoch}."
+        )
+
     train_history = []
     validation_history = []
-    min_val_loss = np.inf
+    min_val_loss = resume_metadata['min_val_loss']
+    best_epoch = resume_metadata['best_epoch']
+    best_state_dict = None
     best_ckpt_info = None
-    for epoch in tqdm(range(num_epochs)):
+    for epoch in tqdm(range(start_epoch, num_epochs)):
         print(f'\nEpoch {epoch}')
         # validation
         with torch.inference_mode():
@@ -370,7 +477,9 @@ def train_bc(train_dataloader, val_dataloader, config):
             epoch_val_loss = epoch_summary['loss']
             if epoch_val_loss < min_val_loss:
                 min_val_loss = epoch_val_loss
-                best_ckpt_info = (epoch, min_val_loss, deepcopy(policy.state_dict()))
+                best_epoch = epoch
+                best_state_dict = deepcopy(policy.state_dict())
+                best_ckpt_info = (epoch, min_val_loss, best_state_dict)
         print(f'Val loss:   {epoch_val_loss:.5f}')
         summary_string = ''
         for k, v in epoch_summary.items():
@@ -380,6 +489,7 @@ def train_bc(train_dataloader, val_dataloader, config):
         # training
         policy.train()
         optimizer.zero_grad()
+        epoch_dicts = []
         for batch_idx, data in enumerate(train_dataloader):
             forward_dict = forward_pass(data, policy)
             # backward
@@ -387,14 +497,25 @@ def train_bc(train_dataloader, val_dataloader, config):
             loss.backward()
             optimizer.step()
             optimizer.zero_grad()
-            train_history.append(detach_dict(forward_dict))
-        epoch_summary = compute_dict_mean(train_history[(batch_idx+1)*epoch:(batch_idx+1)*(epoch+1)])
+            detached_dict = detach_dict(forward_dict)
+            train_history.append(detached_dict)
+            epoch_dicts.append(detached_dict)
+        epoch_summary = compute_dict_mean(epoch_dicts)
         epoch_train_loss = epoch_summary['loss']
         print(f'Train loss: {epoch_train_loss:.5f}')
         summary_string = ''
         for k, v in epoch_summary.items():
             summary_string += f'{k}: {v.item():.3f} '
         print(summary_string)
+        train_epoch_summary = epoch_summary
+
+        history_record = {'epoch': epoch}
+        for key, value in validation_history[-1].items():
+            history_record[f'val_{key}'] = value.item()
+        for key, value in train_epoch_summary.items():
+            history_record[f'train_{key}'] = value.item()
+        with open(history_path, 'a') as history_file:
+            history_file.write(json.dumps(history_record, sort_keys=True) + '\n')
 
         if epoch % 500 == 0:
             ckpt_path = os.path.join(ckpt_dir, f'policy_epoch_{epoch}_seed_{seed}.ckpt')
@@ -404,9 +525,10 @@ def train_bc(train_dataloader, val_dataloader, config):
     ckpt_path = os.path.join(ckpt_dir, f'policy_last.ckpt')
     torch.save(policy.state_dict(), ckpt_path)
 
-    best_epoch, min_val_loss, best_state_dict = best_ckpt_info
-    ckpt_path = os.path.join(ckpt_dir, f'policy_epoch_{best_epoch}_seed_{seed}.ckpt')
-    torch.save(best_state_dict, ckpt_path)
+    if best_state_dict is not None:
+        ckpt_path = os.path.join(ckpt_dir, f'policy_epoch_{best_epoch}_seed_{seed}.ckpt')
+        torch.save(best_state_dict, ckpt_path)
+    best_ckpt_info = (best_epoch, min_val_loss, best_state_dict)
     print(f'Training finished:\nSeed {seed}, val loss {min_val_loss:.6f} at epoch {best_epoch}')
 
     # save training curves
@@ -415,8 +537,63 @@ def train_bc(train_dataloader, val_dataloader, config):
     return best_ckpt_info
 
 
+def load_history_records(ckpt_dir):
+    history_path = os.path.join(ckpt_dir, 'history.jsonl')
+    if not os.path.exists(history_path):
+        return []
+    records = []
+    with open(history_path, 'r') as history_file:
+        for line in history_file:
+            line = line.replace('\x00', '').strip()
+            if not line or not line.startswith('{'):
+                continue
+            try:
+                records.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue
+    return records
+
+
+def get_resume_metadata(ckpt_dir):
+    records = load_history_records(ckpt_dir)
+    if not records:
+        return {'start_epoch': 0, 'best_epoch': None, 'min_val_loss': np.inf}
+
+    best_record = min(records, key=lambda record: record['val_loss'])
+    return {
+        'start_epoch': max(record['epoch'] for record in records) + 1,
+        'best_epoch': best_record['epoch'],
+        'min_val_loss': best_record['val_loss'],
+    }
+
+
 def plot_history(train_history, validation_history, num_epochs, ckpt_dir, seed):
     # save training curves
+    records = load_history_records(ckpt_dir)
+    if records:
+        metric_names = sorted(
+            key[len('train_'):]
+            for key in records[0]
+            if key.startswith('train_')
+        )
+        epochs = [record['epoch'] for record in records]
+        for key in metric_names:
+            val_key = f'val_{key}'
+            train_key = f'train_{key}'
+            if val_key not in records[0]:
+                continue
+            plot_path = os.path.join(ckpt_dir, f'train_val_{key}_seed_{seed}.png')
+            plt.figure()
+            plt.plot(epochs, [record[train_key] for record in records], label='train')
+            plt.plot(epochs, [record[val_key] for record in records], label='validation')
+            plt.tight_layout()
+            plt.legend()
+            plt.title(key)
+            plt.savefig(plot_path)
+            plt.close()
+        print(f'Saved plots to {ckpt_dir}')
+        return
+
     for key in train_history[0]:
         plot_path = os.path.join(ckpt_dir, f'train_val_{key}_seed_{seed}.png')
         plt.figure()
@@ -429,6 +606,7 @@ def plot_history(train_history, validation_history, num_epochs, ckpt_dir, seed):
         plt.legend()
         plt.title(key)
         plt.savefig(plot_path)
+        plt.close()
     print(f'Saved plots to {ckpt_dir}')
 
 
@@ -450,5 +628,7 @@ if __name__ == '__main__':
     parser.add_argument('--hidden_dim', action='store', type=int, help='hidden_dim', required=False)
     parser.add_argument('--dim_feedforward', action='store', type=int, help='dim_feedforward', required=False)
     parser.add_argument('--temporal_agg', action='store_true')
+    parser.add_argument('--resume_from', action='store', type=str)
+    parser.add_argument('--episode_limit', action='store', type=int)
     
     main(vars(parser.parse_args()))

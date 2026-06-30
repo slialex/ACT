@@ -33,12 +33,27 @@ def get_sinusoid_encoding_table(n_position, d_hid):
 
 class DETRVAE(nn.Module):
     """ This is the DETR module that performs object detection """
-    def __init__(self, backbones, transformer, encoder, state_dim, num_queries, camera_names):
+    def __init__(
+        self,
+        backbones,
+        transformer,
+        encoder,
+        qpos_dim,
+        action_dim,
+        roi_state_dim,
+        num_queries,
+        camera_names,
+        camera_backbone_ids=None,
+        state_token_dims=None,
+        force_aux_dim=0,
+        contact_aux_dim=0,
+    ):
         """ Initializes the model.
         Parameters:
             backbones: torch module of the backbone to be used. See backbone.py
             transformer: torch module of the transformer architecture. See transformer.py
-            state_dim: robot state dimension of the environment
+            qpos_dim: robot joint state dimension
+            action_dim: action dimension
             num_queries: number of object queries, ie detection slot. This is the maximal number of objects
                          DETR can detect in a single image. For COCO, we recommend 100 queries.
             aux_loss: True if auxiliary decoding losses (loss at each decoder layer) are to be used.
@@ -46,46 +61,86 @@ class DETRVAE(nn.Module):
         super().__init__()
         self.num_queries = num_queries
         self.camera_names = camera_names
+        self.qpos_dim = qpos_dim
+        self.action_dim = action_dim
+        self.roi_state_dim = roi_state_dim
+        self.state_token_dims = list(state_token_dims or [])
+        if self.state_token_dims and sum(self.state_token_dims) != qpos_dim:
+            raise ValueError("state_token_dims must sum to qpos_dim")
+        if camera_backbone_ids is None:
+            camera_backbone_ids = list(range(len(camera_names)))
+        if len(camera_backbone_ids) != len(camera_names):
+            raise ValueError("camera_backbone_ids must match camera_names")
+        if camera_backbone_ids:
+            expected_ids = set(range(max(camera_backbone_ids) + 1))
+            if set(camera_backbone_ids) != expected_ids:
+                raise ValueError("camera_backbone_ids must be contiguous and start at zero")
+        if backbones is not None and len(backbones) != len(set(camera_backbone_ids)):
+            raise ValueError("registered backbones do not match camera_backbone_ids")
+        self.camera_backbone_ids = list(camera_backbone_ids)
         self.transformer = transformer
         self.encoder = encoder
         hidden_dim = transformer.d_model
-        self.action_head = nn.Linear(hidden_dim, state_dim)
+        self.action_head = nn.Linear(hidden_dim, action_dim)
         self.is_pad_head = nn.Linear(hidden_dim, 1)
+        self.force_aux_dim = int(force_aux_dim or 0)
+        self.contact_aux_dim = int(contact_aux_dim or 0)
+        self.force_head = (
+            nn.Linear(hidden_dim, self.force_aux_dim) if self.force_aux_dim > 0 else None
+        )
+        self.contact_head = (
+            nn.Linear(hidden_dim, self.contact_aux_dim) if self.contact_aux_dim > 0 else None
+        )
         self.query_embed = nn.Embedding(num_queries, hidden_dim)
         if backbones is not None:
             self.input_proj = nn.Conv2d(backbones[0].num_channels, hidden_dim, kernel_size=1)
             self.backbones = nn.ModuleList(backbones)
-            # self.input_proj_robot_state = nn.Linear(14, hidden_dim)
-            self.input_proj_robot_state = nn.Linear(10, hidden_dim)
+            if self.state_token_dims:
+                self.input_proj_state_tokens = nn.ModuleList(
+                    nn.Linear(dim, hidden_dim) for dim in self.state_token_dims
+                )
+                self.input_proj_robot_state = None
+            else:
+                self.input_proj_state_tokens = None
+                self.input_proj_robot_state = nn.Linear(qpos_dim, hidden_dim)
         else:
-            # input_dim = 14 + 7 # robot_state + env_state
-            # self.input_proj_robot_state = nn.Linear(14, hidden_dim)
-            self.input_proj_robot_state = nn.Linear(10, hidden_dim)
-            self.input_proj_env_state = nn.Linear(10, hidden_dim)
+            self.input_proj_robot_state = nn.Linear(qpos_dim, hidden_dim)
+            self.input_proj_env_state = nn.Linear(qpos_dim, hidden_dim)
             self.pos = torch.nn.Embedding(2, hidden_dim)
             self.backbones = None
 
         # encoder extra parameters
         self.latent_dim = 32 # final size of latent z # TODO tune
         self.cls_embed = nn.Embedding(1, hidden_dim) # extra cls token embedding
-        # self.encoder_action_proj = nn.Linear(14, hidden_dim) # project action to embedding
-        # self.encoder_joint_proj = nn.Linear(14, hidden_dim)  # project qpos to embedding
-        self.encoder_action_proj = nn.Linear(10, hidden_dim) # project action to embedding (aligned with qpos and state_dim)
-        self.encoder_joint_proj = nn.Linear(10, hidden_dim)  # project qpos to embedding
+        self.encoder_action_proj = nn.Linear(action_dim, hidden_dim)
+        self.encoder_joint_proj = nn.Linear(qpos_dim, hidden_dim)
         self.latent_proj = nn.Linear(hidden_dim, self.latent_dim*2) # project hidden state to latent std, var
         self.register_buffer('pos_table', get_sinusoid_encoding_table(1+1+num_queries, hidden_dim)) # [CLS], qpos, a_seq
 
         # decoder extra parameters
         self.latent_out_proj = nn.Linear(self.latent_dim, hidden_dim) # project latent sample to embedding
-        self.additional_pos_embed = nn.Embedding(2, hidden_dim) # learned position embedding for proprio and latent
+        if roi_state_dim > 0:
+            self.input_proj_roi_state = nn.Linear(roi_state_dim, hidden_dim)
+        else:
+            self.input_proj_roi_state = None
+        state_conditioning_count = len(self.state_token_dims) if self.state_token_dims else 1
+        self.additional_pos_embed = nn.Embedding(
+            1 + state_conditioning_count + int(roi_state_dim > 0),
+            hidden_dim,
+        )
 
-    def forward(self, qpos, image, env_state, actions=None, is_pad=None):
+    def forward(self, qpos, image, env_state, actions=None, is_pad=None, roi_state=None):
         """
         qpos: batch, qpos_dim
         image: batch, num_cam, channel, height, width
         env_state: None
         actions: batch, seq, action_dim
         """
+        if self.roi_state_dim > 0 and roi_state is None:
+            raise ValueError("roi_state is required when roi_state_dim is enabled")
+        if self.roi_state_dim == 0 and roi_state is not None:
+            raise ValueError("roi_state was provided to a model without ROI conditioning")
+
         is_training = actions is not None # train or val
         bs, _ = qpos.shape
         ### Obtain latent z from action sequence
@@ -122,18 +177,35 @@ class DETRVAE(nn.Module):
             all_cam_features = []
             all_cam_pos = []
             for cam_id, cam_name in enumerate(self.camera_names):
-                # features, pos = self.backbones[0](image[:, cam_id]) # HARDCODED
-                features, pos = self.backbones[cam_id](image[:, cam_id])
+                backbone_id = self.camera_backbone_ids[cam_id]
+                features, pos = self.backbones[backbone_id](image[:, cam_id])
                 features = features[0] # take the last layer feature
                 pos = pos[0]
                 all_cam_features.append(self.input_proj(features))
                 all_cam_pos.append(pos)
             # proprioception features
-            proprio_input = self.input_proj_robot_state(qpos)
+            conditioning_inputs = [latent_input]
+            if self.input_proj_state_tokens is not None:
+                start = 0
+                for token_dim, token_proj in zip(self.state_token_dims, self.input_proj_state_tokens):
+                    state_token = qpos[:, start:start + token_dim]
+                    conditioning_inputs.append(token_proj(state_token))
+                    start += token_dim
+            else:
+                conditioning_inputs.append(self.input_proj_robot_state(qpos))
+            if self.roi_state_dim > 0:
+                conditioning_inputs.append(self.input_proj_roi_state(roi_state))
             # fold camera dimension into width dimension
             src = torch.cat(all_cam_features, axis=3)
             pos = torch.cat(all_cam_pos, axis=3)
-            hs = self.transformer(src, None, self.query_embed.weight, pos, latent_input, proprio_input, self.additional_pos_embed.weight)[0]
+            hs = self.transformer(
+                src,
+                None,
+                self.query_embed.weight,
+                pos,
+                conditioning_inputs=conditioning_inputs,
+                additional_pos_embed=self.additional_pos_embed.weight,
+            )[0]
         else:
             qpos = self.input_proj_robot_state(qpos)
             env_state = self.input_proj_env_state(env_state)
@@ -141,6 +213,10 @@ class DETRVAE(nn.Module):
             hs = self.transformer(transformer_input, None, self.query_embed.weight, self.pos.weight)[0]
         a_hat = self.action_head(hs)
         is_pad_hat = self.is_pad_head(hs)
+        force_hat = self.force_head(hs) if self.force_head is not None else None
+        contact_hat = self.contact_head(hs) if self.contact_head is not None else None
+        if force_hat is not None or contact_hat is not None:
+            return a_hat, is_pad_hat, [mu, logvar], force_hat, contact_hat
         return a_hat, is_pad_hat, [mu, logvar]
 
 
@@ -232,8 +308,22 @@ def build_encoder(args):
 
 
 def build(args):
-    # state_dim = 14 # TODO hardcode
-    state_dim = 10
+    qpos_dim = getattr(args, "qpos_dim", 10)
+    action_dim = getattr(args, "action_dim", qpos_dim)
+    roi_state_dim = getattr(args, "roi_state_dim", 0)
+    state_token_dims = getattr(args, "state_token_dims", None)
+    force_aux_dim = getattr(args, "force_aux_dim", 0)
+    contact_aux_dim = getattr(args, "contact_aux_dim", 0)
+    camera_backbone_ids = getattr(
+        args,
+        "camera_backbone_ids",
+        list(range(len(args.camera_names))),
+    )
+    if len(camera_backbone_ids) != len(args.camera_names):
+        raise ValueError("camera_backbone_ids must match camera_names")
+    expected_ids = set(range(max(camera_backbone_ids) + 1)) if camera_backbone_ids else set()
+    if set(camera_backbone_ids) != expected_ids:
+        raise ValueError("camera_backbone_ids must be contiguous and start at zero")
 
     # From state
     # backbone = None # from state for now, no need for conv nets
@@ -241,7 +331,7 @@ def build(args):
     backbones = []
     # backbone = build_backbone(args)
     # backbones.append(backbone)
-    for _ in args.camera_names:
+    for _ in range(len(expected_ids)):
         backbone = build_backbone(args)
         backbones.append(backbone)
 
@@ -253,9 +343,15 @@ def build(args):
         backbones,
         transformer,
         encoder,
-        state_dim=state_dim,
+        qpos_dim=qpos_dim,
+        action_dim=action_dim,
+        roi_state_dim=roi_state_dim,
         num_queries=args.num_queries,
         camera_names=args.camera_names,
+        camera_backbone_ids=camera_backbone_ids,
+        state_token_dims=state_token_dims,
+        force_aux_dim=force_aux_dim,
+        contact_aux_dim=contact_aux_dim,
     )
 
     n_parameters = sum(p.numel() for p in model.parameters() if p.requires_grad)
@@ -284,4 +380,3 @@ def build_cnnmlp(args):
     print("number of parameters: %.2fM" % (n_parameters/1e6,))
 
     return model
-
