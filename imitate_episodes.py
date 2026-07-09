@@ -5,6 +5,7 @@ import os
 import pickle
 import argparse
 import json
+import re
 import matplotlib.pyplot as plt
 from copy import deepcopy
 from tqdm import tqdm
@@ -444,12 +445,14 @@ def train_bc(train_dataloader, val_dataloader, config):
     optimizer = make_optimizer(policy_class, policy)
 
     history_path = os.path.join(ckpt_dir, 'history.jsonl')
-    resume_metadata = get_resume_metadata(ckpt_dir) if resume_from else {
+    resume_metadata = get_resume_metadata(ckpt_dir, resume_from=resume_from) if resume_from else {
         'start_epoch': 0,
         'best_epoch': None,
         'min_val_loss': np.inf,
     }
     start_epoch = resume_metadata['start_epoch']
+    if resume_from:
+        trim_history_after_epoch(history_path, start_epoch - 1)
     if start_epoch >= num_epochs:
         raise ValueError(
             f"Training target num_epochs={num_epochs} is not greater than "
@@ -554,17 +557,60 @@ def load_history_records(ckpt_dir):
     return records
 
 
-def get_resume_metadata(ckpt_dir):
+def get_resume_checkpoint_epoch(resume_from):
+    if not resume_from:
+        return None
+    match = re.search(r'policy_epoch_(\d+)_seed_\d+\.ckpt$', os.path.basename(resume_from))
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def get_resume_metadata(ckpt_dir, resume_from=None):
     records = load_history_records(ckpt_dir)
+    resume_epoch = get_resume_checkpoint_epoch(resume_from)
+    if resume_epoch is not None:
+        records = [record for record in records if record['epoch'] <= resume_epoch]
+        if not records:
+            return {
+                'start_epoch': resume_epoch + 1,
+                'best_epoch': None,
+                'min_val_loss': np.inf,
+            }
     if not records:
         return {'start_epoch': 0, 'best_epoch': None, 'min_val_loss': np.inf}
 
     best_record = min(records, key=lambda record: record['val_loss'])
+    start_epoch = (
+        resume_epoch + 1 if resume_epoch is not None
+        else max(record['epoch'] for record in records) + 1
+    )
     return {
-        'start_epoch': max(record['epoch'] for record in records) + 1,
+        'start_epoch': start_epoch,
         'best_epoch': best_record['epoch'],
         'min_val_loss': best_record['val_loss'],
     }
+
+
+def trim_history_after_epoch(history_path, max_epoch):
+    if not os.path.exists(history_path):
+        return
+    records = load_history_records(os.path.dirname(history_path))
+    kept_records = [record for record in records if record['epoch'] <= max_epoch]
+    if len(kept_records) == len(records):
+        return
+    backup_path = (
+        f"{history_path}.pre_resume_trim_after_epoch_{max_epoch}.pid_{os.getpid()}"
+    )
+    with open(history_path, 'rb') as source, open(backup_path, 'wb') as backup:
+        backup.write(source.read())
+    with open(history_path, 'w') as history_file:
+        for record in kept_records:
+            history_file.write(json.dumps(record, sort_keys=True) + '\n')
+    print(
+        f"Trimmed history to epoch {max_epoch}; "
+        f"backup saved to {backup_path}"
+    )
 
 
 def plot_history(train_history, validation_history, num_epochs, ckpt_dir, seed):
